@@ -1,16 +1,189 @@
--- @XKID SCRIPT V3.44
+-- @XKID SCRIPT FINAL (PATCHED)
 -- by @WTF.XKID | Roblox Build For Mobile/PC
--- Changelog V3.44:
--- - FIXED: Dark screen saat execute (EnvironmentScale restore)
--- - FIXED: Filter Default reset ke originalLighting
--- - FIXED: Filter Settings sync penuh
--- - NoClip SavedCollision
--- - KEPT: Semua fitur V3.43
+-- Changelog PATCHED:
+-- - FIX #1: applyFilterSettings sekarang restore SEMUA properti Lighting
+--           (Ambient, OutdoorAmbient, GlobalShadows, FogStart, FogColor,
+--            EnvironmentSpecularScale, EnvironmentDiffuseScale)
+-- - FIX #2: Forward declaration startSpecCapture/stopSpecCapture/
+--           startSpecLoop/stopSpecLoop (cegah leak listener & nil global)
+-- - FIX #3: CleanupAll sekarang hapus XKID_FreecamBP/BG di HRP saat re-execute
+-- - FIX #4: applyFilter("Default") tidak double resetFilterOnly
+-- - OPTIMASI: ESP Highlight reuse instance (tidak destroy/recreate tiap frame)
+-- - OPTIMASI: FpsTag loop berhenti jika FpsTag nil
+-- - KEPT: Semua fitur V3.43 + FINAL
 
 local ERROR_NOTIFY_OK, ERROR_MSG = pcall(function()
 
 repeat task.wait() until game:IsLoaded()
 
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local VirtualUser = pcall(function() return game:GetService("VirtualUser") end) and game:GetService("VirtualUser") or nil
+local Lighting = game:GetService("Lighting")
+local TeleportService = game:GetService("TeleportService")
+local StatsService = game:GetService("Stats")
+local CoreGui = game:GetService("CoreGui")
+local StarterGui = game:GetService("StarterGui")
+local TextChatService = game:GetService("TextChatService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local LP = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+local onMobile = not UserInputService.KeyboardEnabled
+
+-- ============================================================================
+-- COMPLETE CLEANUP ENGINE (AMAN SAAT RE-EXECUTE)
+-- ============================================================================
+local function CleanupAll()
+    getgenv()._XKID_RUNNING = false
+
+    -- 1. Putus semua koneksi event yang tercatat
+    if getgenv()._XKID_CONNS then
+        for _, c in ipairs(getgenv()._XKID_CONNS) do
+            pcall(function()
+                if typeof(c) == "RBXScriptConnection" and c.Connected then
+                    c:Disconnect()
+                end
+            end)
+        end
+    end
+    getgenv()._XKID_CONNS = {}
+
+    -- 2. Batalkan semua thread/timer aktif
+    if getgenv()._XKID_THREADS then
+        for _, th in ipairs(getgenv()._XKID_THREADS) do
+            pcall(function() task.cancel(th) end)
+        end
+    end
+    getgenv()._XKID_THREADS = {}
+
+    -- 3. Unbind semua RenderStep
+    for _, name in ipairs({"XKIDFreecam", "XKIDFly", "XKIDSpec", "XKIDSelfSpec", "XKIDShiftLock", "XKIDFreecamLock"}) do
+        pcall(function() RunService:UnbindFromRenderStep(name) end)
+    end
+
+    -- 4. Bersihkan cache Drawing & Highlight ESP
+    if getgenv()._XKID_ESP_CACHE then
+        for _, c in pairs(getgenv()._XKID_ESP_CACHE) do
+            pcall(function()
+                if c.texts then c.texts:Remove() end
+                if c.tracer then c.tracer:Remove() end
+                if c.boxLines then
+                    for _, l in ipairs(c.boxLines) do
+                        if l then l:Remove() end
+                    end
+                end
+                if c.hl then c.hl:Destroy() end
+            end)
+        end
+    end
+    getgenv()._XKID_ESP_CACHE = {}
+
+    -- 5. Hapus UI lama (WindUI & Freecam UI) & Tool TP
+    pcall(function()
+        for _, v in ipairs(CoreGui:GetChildren()) do
+            if v.Name == "WindUI" or v.Name == "XKID_FreecamUI" then
+                v:Destroy()
+            end
+        end
+        if getgenv()._XKID_FCUI then
+            getgenv()._XKID_FCUI:Destroy()
+            getgenv()._XKID_FCUI = nil
+        end
+        if LP and LP:FindFirstChild("Backpack") then
+            local oldTool = LP.Backpack:FindFirstChild("TP Tool")
+            if oldTool then oldTool:Destroy() end
+        end
+    end)
+
+    -- 6. Bersihkan Efek Lighting tambahan (_XKID_*)
+    pcall(function()
+        for _, v in ipairs(Lighting:GetChildren()) do
+            if v.Name:find("_XKID_") then
+                v:Destroy()
+            end
+        end
+    end)
+
+    -- 7. Bersihkan BodyMover & Pulihkan Kondisi Karakter/Kamera
+    pcall(function()
+        if LP and LP.Character then
+            for _, desc in ipairs(LP.Character:GetDescendants()) do
+                if desc:IsA("BodyMover") or desc.Name:find("XKID_") then
+                    desc:Destroy()
+                end
+            end
+            local hrp = LP.Character:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                hrp.Anchored = false
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                hrp.AssemblyAngularVelocity = Vector3.zero
+            end
+            local hum = LP.Character:FindFirstChildOfClass("Humanoid")
+            if hum then
+                hum.PlatformStand = false
+                hum.AutoRotate = true
+                hum.WalkSpeed = 16
+                hum.JumpPower = 50
+            end
+            if LP.Character:FindFirstChild("TP Tool") then
+                LP.Character["TP Tool"]:Destroy()
+            end
+        end
+        if Camera then
+            Camera.CameraType = Enum.CameraType.Custom
+            Camera.FieldOfView = 70
+        end
+        UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+    end)
+
+    -- 8. FIX #3: Hapus sisa BodyPosition/BodyGyro Freecam di HRP
+    pcall(function()
+        local chr = LP and LP.Character
+        local hrp = chr and chr:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            for _, v in ipairs(hrp:GetChildren()) do
+                if v.Name == "XKID_FreecamBP" or v.Name == "XKID_FreecamBG" then
+                    v:Destroy()
+                end
+            end
+        end
+    end)
+
+    pcall(collectgarbage, "count")
+end
+
+-- Jalankan pembersihan menyeluruh sebelum inisialisasi baru
+if getgenv()._XKID_LOADED then
+    CleanupAll()
+    task.wait(0.15)
+end
+
+getgenv()._XKID_CLEANUP = CleanupAll
+getgenv()._XKID_LOADED = true
+getgenv()._XKID_RUNNING = true
+getgenv()._XKID_CONNS = {}
+getgenv()._XKID_THREADS = {}
+getgenv()._XKID_ESP_CACHE = {}
+
+local function TrackC(conn)
+    if conn then
+        table.insert(getgenv()._XKID_CONNS, conn)
+    end
+    return conn
+end
+
+local function TrackT(thread)
+    if thread then
+        table.insert(getgenv()._XKID_THREADS, thread)
+    end
+    return thread
+end
+
+-- ============================================================================
+-- LOAD WINDUI & EXECUTOR SETUP
+-- ============================================================================
 local WindUI = (function()
     local s, r = pcall(function() return loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))() end)
     if s then return r else error("Failed to load WindUI") end
@@ -39,21 +212,6 @@ end
 getgenv()._XKID_REQUEST = httpRequest
 pcall(function() if setfpscap then setfpscap(120) end end)
 
-local RunService = game:GetService("RunService")
-local HttpService = game:GetService("HttpService")
-local Players = game:GetService("Players")
-local UserInputService = game:GetService("UserInputService")
-local VirtualUser = pcall(function() return game:GetService("VirtualUser") end) and game:GetService("VirtualUser") or nil
-local Lighting = game:GetService("Lighting")
-local TeleportService = game:GetService("TeleportService")
-local StatsService = game:GetService("Stats")
-local CoreGui = game:GetService("CoreGui")
-local StarterGui = game:GetService("StarterGui")
-local TextChatService = game:GetService("TextChatService")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local LP = Players.LocalPlayer
-local Camera = workspace.CurrentCamera
-local onMobile = not UserInputService.KeyboardEnabled
 getgenv()._XKID_UI_LOADING = true
 
 -- Simpan SEMUA properti lighting termasuk EnvironmentScale & Fog
@@ -70,33 +228,6 @@ local originalLighting = {
     EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale,
     EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
 }
-
-if getgenv()._XKID_RUNNING then getgenv()._XKID_RUNNING = false; task.wait(0.5) end
-if getgenv()._XKID_ESP_CACHE then
-    for _, c in pairs(getgenv()._XKID_ESP_CACHE) do
-        pcall(function()
-            if c.texts then c.texts:Remove() end
-            if c.tracer then c.tracer:Remove() end
-            if c.boxLines then for _, l in ipairs(c.boxLines) do l:Remove() end end
-            if c.hl then c.hl:Destroy() end
-        end)
-    end
-end
-getgenv()._XKID_ESP_CACHE = {}
-if getgenv()._XKID_LOADED then
-    pcall(function()
-        for _, v in pairs(CoreGui:GetChildren()) do if v.Name == "WindUI" or v.Name == "XKID_FreecamUI" then v:Destroy() end end
-        for _, v in pairs(Lighting:GetChildren()) do if v.Name:find("_XKID_") then v:Destroy() end end
-        if getgenv()._XKID_CONNS then for _, c in pairs(getgenv()._XKID_CONNS) do pcall(function() c:Disconnect() end) end end
-    end)
-    for _, name in ipairs({"XKIDFreecam","XKIDFly","XKIDSpec","XKIDSelfSpec","XKIDShiftLock","XKIDFreecamLock"}) do
-        pcall(function() RunService:UnbindFromRenderStep(name) end)
-    end
-end
-getgenv()._XKID_LOADED = true
-getgenv()._XKID_RUNNING = true
-getgenv()._XKID_CONNS = {}
-local function TrackC(conn) table.insert(getgenv()._XKID_CONNS, conn); return conn end
 
 local function notify(title, content, duration, icon)
     pcall(function() WindUI:Notify({ Title = title, Content = content, Duration = duration or 2, Icon = icon or "bell" }) end)
@@ -128,7 +259,7 @@ local function formatTime(sec) local h = math.floor(sec/3600); local m = math.fl
 local function getConfigList() local list = {}; if executor.has_isfolder and executor.has_listfiles then pcall(function() if isfolder and isfolder("XKID_HUB") then for _, f in ipairs(listfiles("XKID_HUB")) do if f:match("%.json$") then local n = f:match("([^/\\]+)%.json$"); if n then table.insert(list, n) end end end end end) end; if #list == 0 then table.insert(list, "No config") end; return list end
 local function isOnGround() local r = getRoot(); if not r then return false end; local params = RaycastParams.new(); params.FilterType = Enum.RaycastFilterType.Exclude; params.FilterDescendantsInstances = { LP.Character }; return workspace:Raycast(r.Position, Vector3.new(0,-5,0), params) ~= nil end
 
--- ================================ NOCLIP V3.44 ================================
+-- ================================ NOCLIP FINAL ================================
 local Noclip = false
 local NoclipConnection = nil
 local SavedCollision = {}
@@ -147,7 +278,7 @@ local function enableNoclip()
         end
     end
     if NoclipConnection then NoclipConnection:Disconnect() end
-    NoclipConnection = RunService.Stepped:Connect(function()
+    NoclipConnection = TrackC(RunService.Stepped:Connect(function()
         local Char = LP.Character
         if not Char or not Noclip then return end
         for _, v in ipairs(Char:GetDescendants()) do
@@ -155,7 +286,7 @@ local function enableNoclip()
                 v.CanCollide = false
             end
         end
-    end)
+    end))
 end
 
 local function disableNoclip()
@@ -206,6 +337,7 @@ local function enableFreeze()
     for _, state in pairs({ Enum.HumanoidStateType.FallingDown, Enum.HumanoidStateType.Ragdoll, Enum.HumanoidStateType.Physics, Enum.HumanoidStateType.PlatformStanding }) do
         pcall(function() hum:SetStateEnabled(state, false) end)
     end
+    if State.Freeze.conn then State.Freeze.conn:Disconnect() end
     State.Freeze.conn = TrackC(RunService.Heartbeat:Connect(function()
         if not State.Freeze.active then return end
         local h = getHum()
@@ -256,9 +388,9 @@ local sharedFPS = 60
 local sharedPing = 0
 
 TrackC(RunService.RenderStepped:Connect(function(dt) if dt > 0 then sharedFPS = math.floor(1/dt) end end))
-task.spawn(function() while getgenv()._XKID_RUNNING do task.wait(1); pcall(function() local item = StatsService.Network.ServerStatsItem["Data Ping"]; if item then sharedPing = math.floor(item:GetValue()) end end) end end)
-task.spawn(function() while getgenv()._XKID_RUNNING do pcall(function() if tick() - lastMapCheck > 30 or not cachedMapName then cachedMapName = game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId).Name; lastMapCheck = tick() end end); task.wait(5) end end)
-task.spawn(function() while getgenv()._XKID_RUNNING do task.wait(120); collectgarbage("collect") end end)
+TrackT(task.spawn(function() while getgenv()._XKID_RUNNING do task.wait(1); pcall(function() local item = StatsService.Network.ServerStatsItem["Data Ping"]; if item then sharedPing = math.floor(item:GetValue()) end end) end end))
+TrackT(task.spawn(function() while getgenv()._XKID_RUNNING do pcall(function() if tick() - lastMapCheck > 30 or not cachedMapName then cachedMapName = game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId).Name; lastMapCheck = tick() end end); task.wait(5) end end))
+TrackT(task.spawn(function() while getgenv()._XKID_RUNNING do task.wait(120); collectgarbage("collect") end end))
 
 -- ================================ ANTI AFK ================================
 local AFKSystem = { active = true, mode = "Original", idleConn = nil, backupTimer = nil, inputBegan = nil, inputChanged = nil, origTriggers = 0, liteTriggers = 0, _lastInput = nil, _liteJumpCounter = 0 }
@@ -294,19 +426,19 @@ local function startAFKSystem()
     if AFKSystem.backupTimer then pcall(function() task.cancel(AFKSystem.backupTimer) end) end
     if AFKSystem.inputBegan then AFKSystem.inputBegan:Disconnect() end
     if AFKSystem.inputChanged then AFKSystem.inputChanged:Disconnect() end
-    AFKSystem.idleConn = LP.Idled:Connect(performAntiAFK)
+    AFKSystem.idleConn = TrackC(LP.Idled:Connect(performAntiAFK))
     local function resetInput() AFKSystem._lastInput = tick() end
-    AFKSystem.inputBegan = UserInputService.InputBegan:Connect(resetInput)
-    AFKSystem.inputChanged = UserInputService.InputChanged:Connect(resetInput)
+    AFKSystem.inputBegan = TrackC(UserInputService.InputBegan:Connect(resetInput))
+    AFKSystem.inputChanged = TrackC(UserInputService.InputChanged:Connect(resetInput))
     AFKSystem._lastInput = tick()
     local bd = (AFKSystem.mode == "Lite") and 5 or 10
-    AFKSystem.backupTimer = task.spawn(function()
-        while AFKSystem.active do
+    AFKSystem.backupTimer = TrackT(task.spawn(function()
+        while AFKSystem.active and getgenv()._XKID_RUNNING do
             task.wait(bd)
-            if not AFKSystem.active then break end
+            if not AFKSystem.active or not getgenv()._XKID_RUNNING then break end
             if AFKSystem._lastInput and tick() - AFKSystem._lastInput > bd then performAntiAFK(); AFKSystem._lastInput = tick() end
         end
-    end)
+    end))
 end
 local function stopAFKSystem()
     if AFKSystem.idleConn then AFKSystem.idleConn:Disconnect(); AFKSystem.idleConn = nil end
@@ -317,13 +449,13 @@ local function stopAFKSystem()
 end
 local function setAFKMode(mode) AFKSystem.mode = mode; if AFKSystem.active then stopAFKSystem(); startAFKSystem() end end
 local function toggleAntiAFK(v) AFKSystem.active = v; State.Security.afkActive = v; if v then startAFKSystem(); notify("Anti AFK", "ON", 1.5, "shield") else stopAFKSystem(); notify("Anti AFK", "OFF", 1.5, "shield") end end
-task.spawn(function() task.wait(0.5); startAFKSystem() end)
+TrackT(task.spawn(function() task.wait(0.5); startAFKSystem() end))
 
 local function toggleShiftLock(v)
     State.Security.shiftLock = v
     if v then
         local hrp = getRoot()
-        if hrp then if State.Security.shiftLockGyro then State.Security.shiftLockGyro:Destroy() end; State.Security.shiftLockGyro = Instance.new("BodyGyro", hrp); State.Security.shiftLockGyro.MaxTorque = Vector3.new(9e9,9e9,9e9); State.Security.shiftLockGyro.P = 50000; State.Security.shiftLockGyro.D = 1000 end
+        if hrp then if State.Security.shiftLockGyro then State.Security.shiftLockGyro:Destroy() end; State.Security.shiftLockGyro = Instance.new("BodyGyro", hrp); State.Security.shiftLockGyro.Name = "XKID_ShiftGyro"; State.Security.shiftLockGyro.MaxTorque = Vector3.new(9e9,9e9,9e9); State.Security.shiftLockGyro.P = 50000; State.Security.shiftLockGyro.D = 1000 end
         RunService:BindToRenderStep("XKIDShiftLock", Enum.RenderPriority.Camera.Value + 2, function()
             if not State.Security.shiftLock then return end
             local hrp2, gyro = getRoot(), State.Security.shiftLockGyro
@@ -339,7 +471,7 @@ end
 TrackC(LP.CharacterAdded:Connect(function(char)
     task.wait(0.5); local hum = char:FindFirstChildOfClass("Humanoid")
     if hum then if State.Move.ws ~= 16 then hum.WalkSpeed = State.Move.ws end; if State.Move.jp ~= 50 then hum.UseJumpPower = true; hum.JumpPower = State.Move.jp end end
-    if State.Security.shiftLock then task.wait(0.2); local hrp = getRoot(); if hrp then if State.Security.shiftLockGyro then State.Security.shiftLockGyro:Destroy() end; State.Security.shiftLockGyro = Instance.new("BodyGyro", hrp); State.Security.shiftLockGyro.MaxTorque = Vector3.new(9e9,9e9,9e9); State.Security.shiftLockGyro.P = 50000; State.Security.shiftLockGyro.D = 1000 end end
+    if State.Security.shiftLock then task.wait(0.2); local hrp = getRoot(); if hrp then if State.Security.shiftLockGyro then State.Security.shiftLockGyro:Destroy() end; State.Security.shiftLockGyro = Instance.new("BodyGyro", hrp); State.Security.shiftLockGyro.Name = "XKID_ShiftGyro"; State.Security.shiftLockGyro.MaxTorque = Vector3.new(9e9,9e9,9e9); State.Security.shiftLockGyro.P = 50000; State.Security.shiftLockGyro.D = 1000 end end
 end))
 
 local pendingRefreshCF, pendingRefreshWS, pendingRefreshJP, pendingRefreshZoom = nil, 16, 50, 400
@@ -408,7 +540,7 @@ end
 TrackC(Players.PlayerRemoving:Connect(clearPlayerCache))
 
 local espsortedPlayers = {}
-task.spawn(function()
+TrackT(task.spawn(function()
     while getgenv()._XKID_RUNNING do
         if State.ESP.active then
             local tempSorted = {}; local myHrp = getCharRoot(LP.Character)
@@ -444,7 +576,7 @@ task.spawn(function()
         end
         task.wait(1)
     end
-end)
+end))
 
 TrackC(RunService.RenderStepped:Connect(function()
     if not State.ESP.active then return end
@@ -481,32 +613,41 @@ TrackC(RunService.RenderStepped:Connect(function()
                     for i = 1,4 do c.boxLines[i].Color = bColor; c.boxLines[i].Visible = true end
                 end
             end)
+            -- OPTIMASI: reuse Highlight instance jika sudah menempel di char yang sama
             pcall(function()
-                if not c.hl or c.hl.Parent ~= char then
+                if c.hl and c.hl.Parent == char then
+                    c.hl.FillColor = bColor
+                    c.hl.OutlineColor = Color3.new(1,1,1)
+                    c.hl.Enabled = true
+                else
                     if c.hl then c.hl:Destroy() end
-                    c.hl = Instance.new("Highlight", char); c.hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                    c.hl = Instance.new("Highlight", char)
+                    c.hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                    c.hl.FillColor = bColor
+                    c.hl.OutlineColor = Color3.new(1,1,1)
+                    c.hl.Enabled = true
                 end
-                if c.hl then c.hl.FillColor = bColor; c.hl.OutlineColor = Color3.new(1,1,1); c.hl.Enabled = true end
             end)
         end
     end
 end))
+
 -- ================================ FLY ENGINE ================================
 local flyMoveTouch, flyMoveSt, flyJoy, flyConns = nil, nil, Vector2.zero, {}
 local flyVel = Vector3.zero
 local function startFlyCapture()
     local keysHeld = {}
-    table.insert(flyConns, UserInputService.InputBegan:Connect(function(inp,gp) if gp then return end; local k = inp.KeyCode; if k == Enum.KeyCode.W or k == Enum.KeyCode.A or k == Enum.KeyCode.S or k == Enum.KeyCode.D or k == Enum.KeyCode.E or k == Enum.KeyCode.Q then keysHeld[k] = true end end))
-    table.insert(flyConns, UserInputService.InputEnded:Connect(function(inp) keysHeld[inp.KeyCode] = nil end))
-    table.insert(flyConns, UserInputService.InputBegan:Connect(function(inp,gp) if gp or inp.UserInputType ~= Enum.UserInputType.Touch then return end; if inp.Position.X <= Camera.ViewportSize.X / 2 then if not flyMoveTouch then flyMoveTouch = inp; flyMoveSt = inp.Position end end end))
-    table.insert(flyConns, UserInputService.TouchMoved:Connect(function(inp)
+    table.insert(flyConns, TrackC(UserInputService.InputBegan:Connect(function(inp,gp) if gp then return end; local k = inp.KeyCode; if k == Enum.KeyCode.W or k == Enum.KeyCode.A or k == Enum.KeyCode.S or k == Enum.KeyCode.D or k == Enum.KeyCode.E or k == Enum.KeyCode.Q then keysHeld[k] = true end end)))
+    table.insert(flyConns, TrackC(UserInputService.InputEnded:Connect(function(inp) keysHeld[inp.KeyCode] = nil end)))
+    table.insert(flyConns, TrackC(UserInputService.InputBegan:Connect(function(inp,gp) if gp or inp.UserInputType ~= Enum.UserInputType.Touch then return end; if inp.Position.X <= Camera.ViewportSize.X / 2 then if not flyMoveTouch then flyMoveTouch = inp; flyMoveSt = inp.Position end end end)))
+    table.insert(flyConns, TrackC(UserInputService.TouchMoved:Connect(function(inp)
         if inp == flyMoveTouch and flyMoveSt then
             local dx = inp.Position.X - flyMoveSt.X; local dy = inp.Position.Y - flyMoveSt.Y
             local function ad(v,d,m) if math.abs(v) < d then return 0 end; return math.clamp((v - math.sign(v)*d)/(m-d), -1, 1) end
             flyJoy = Vector2.new(ad(dx,25,80), ad(dy,20,80))
         end
-    end))
-    table.insert(flyConns, UserInputService.InputEnded:Connect(function(inp) if inp.UserInputType ~= Enum.UserInputType.Touch then return end; if inp == flyMoveTouch then flyMoveTouch = nil; flyMoveSt = nil; flyJoy = Vector2.zero end end))
+    end)))
+    table.insert(flyConns, TrackC(UserInputService.InputEnded:Connect(function(inp) if inp.UserInputType ~= Enum.UserInputType.Touch then return end; if inp == flyMoveTouch then flyMoveTouch = nil; flyMoveSt = nil; flyJoy = Vector2.zero end end)))
     State.Fly._keys = keysHeld
 end
 local function stopFlyCapture() for _, c in ipairs(flyConns) do c:Disconnect() end; flyConns = {}; flyMoveTouch = nil; flyMoveSt = nil; flyJoy = Vector2.zero; State.Fly._keys = {} end
@@ -574,15 +715,15 @@ eyeBtn.MouseButton1Click:Connect(toggleFCEye); eyeBtn.InputBegan:Connect(functio
 
 local function startFreecamCapture()
     fcKeysHeld = {}
-    table.insert(fcConns, UserInputService.InputBegan:Connect(function(inp,gp) if gp then return end; fcKeysHeld[inp.KeyCode] = true; if inp.UserInputType == Enum.UserInputType.MouseButton2 then FC._mr = true; UserInputService.MouseBehavior = Enum.MouseBehavior.LockCurrentPosition end end))
-    table.insert(fcConns, UserInputService.InputEnded:Connect(function(inp) fcKeysHeld[inp.KeyCode] = false; if inp.UserInputType == Enum.UserInputType.MouseButton2 then FC._mr = false; UserInputService.MouseBehavior = Enum.MouseBehavior.Default end end))
-    table.insert(fcConns, UserInputService.InputChanged:Connect(function(inp) if inp.UserInputType == Enum.UserInputType.MouseMovement and FC._mr then I_YawVel = I_YawVel - inp.Delta.X * FC.sens * 120; I_PitchVel = I_PitchVel - inp.Delta.Y * FC.sens * 120 end end))
-    table.insert(fcConns, UserInputService.InputBegan:Connect(function(inp,gp) if gp or inp.UserInputType ~= Enum.UserInputType.Touch then return end; if inp.Position.X > Camera.ViewportSize.X / 2 then if not fcRotTouch then fcRotTouch = inp; fcRotLast = inp.Position end else if not fcMoveTouch then fcMoveTouch = inp; fcMoveSt = inp.Position; fcJoy = Vector2.zero end end end))
-    table.insert(fcConns, UserInputService.TouchMoved:Connect(function(inp)
+    table.insert(fcConns, TrackC(UserInputService.InputBegan:Connect(function(inp,gp) if gp then return end; fcKeysHeld[inp.KeyCode] = true; if inp.UserInputType == Enum.UserInputType.MouseButton2 then FC._mr = true; UserInputService.MouseBehavior = Enum.MouseBehavior.LockCurrentPosition end end)))
+    table.insert(fcConns, TrackC(UserInputService.InputEnded:Connect(function(inp) fcKeysHeld[inp.KeyCode] = false; if inp.UserInputType == Enum.UserInputType.MouseButton2 then FC._mr = false; UserInputService.MouseBehavior = Enum.MouseBehavior.Default end end)))
+    table.insert(fcConns, TrackC(UserInputService.InputChanged:Connect(function(inp) if inp.UserInputType == Enum.UserInputType.MouseMovement and FC._mr then I_YawVel = I_YawVel - inp.Delta.X * FC.sens * 120; I_PitchVel = I_PitchVel - inp.Delta.Y * FC.sens * 120 end end)))
+    table.insert(fcConns, TrackC(UserInputService.InputBegan:Connect(function(inp,gp) if gp or inp.UserInputType ~= Enum.UserInputType.Touch then return end; if inp.Position.X > Camera.ViewportSize.X / 2 then if not fcRotTouch then fcRotTouch = inp; fcRotLast = inp.Position end else if not fcMoveTouch then fcMoveTouch = inp; fcMoveSt = inp.Position; fcJoy = Vector2.zero end end end)))
+    table.insert(fcConns, TrackC(UserInputService.TouchMoved:Connect(function(inp)
         if inp == fcRotTouch and fcRotLast then local dx = inp.Position.X - fcRotLast.X; local dy = inp.Position.Y - fcRotLast.Y; fcRotLast = inp.Position; I_YawVel = I_YawVel - dx * FC.sens * 80; I_PitchVel = I_PitchVel - dy * FC.sens * 80 end
         if inp == fcMoveTouch and fcMoveSt then local dx = inp.Position.X - fcMoveSt.X; local dy = inp.Position.Y - fcMoveSt.Y; local function ad(v,d,m) if math.abs(v) < d then return 0 end; return math.clamp((v - math.sign(v)*d)/(m-d), -1, 1) end; fcJoy = Vector2.new(ad(dx,15,70), ad(dy,15,70)) end
-    end))
-    table.insert(fcConns, UserInputService.InputEnded:Connect(function(inp) if inp.UserInputType ~= Enum.UserInputType.Touch then return end; if inp == fcRotTouch then fcRotTouch = nil; fcRotLast = nil end; if inp == fcMoveTouch then fcMoveTouch = nil; fcMoveSt = nil; fcJoy = Vector2.zero end end))
+    end)))
+    table.insert(fcConns, TrackC(UserInputService.InputEnded:Connect(function(inp) if inp.UserInputType ~= Enum.UserInputType.Touch then return end; if inp == fcRotTouch then fcRotTouch = nil; fcRotLast = nil end; if inp == fcMoveTouch then fcMoveTouch = nil; fcMoveSt = nil; fcJoy = Vector2.zero end end)))
 end
 local function stopFreecamCapture() for _, c in ipairs(fcConns) do c:Disconnect() end; fcConns = {}; fcKeysHeld = {}; FC._mr = false; UserInputService.MouseBehavior = Enum.MouseBehavior.Default end
 
@@ -649,12 +790,16 @@ local function fullCleanupFreecam()
     for k in pairs(FC_UI_Btns) do FC_UI_Btns[k] = false end; FC_UI_Hidden = false; eyeBtn.Text = "👁"
     for _, b in ipairs(fcButtons) do b.Visible = true end
 end
+
+-- FIX #2: Forward declarations untuk mutual toggle (cegah nil global & leak listener)
+local toggleSelfSpec, stopSpecLoop, stopSpecCapture, startSpecLoop, startSpecCapture
+
 local function toggleFreecam(v)
     if v then
         if State.Fly.active then toggleFly(false) end
         if State.Security.shiftLock then toggleShiftLock(false) end
-        if State.SelfSpec.active then toggleSelfSpec(false) end
-        if State.Spec.active then State.Spec.active = false; stopSpecLoop(); stopSpecCapture() end
+        if State.SelfSpec.active and toggleSelfSpec then toggleSelfSpec(false) end
+        if State.Spec.active then State.Spec.active = false; if stopSpecLoop then stopSpecLoop() end; if stopSpecCapture then stopSpecCapture() end end
         if Teleport.clickConn then Teleport.clickConn:Disconnect(); Teleport.clickConn = nil end
         FC.active = true; local cf = Camera.CFrame; FC.pos = cf.Position; FC.pitchDeg = 0; FC.yawDeg = 0; FC.rollDeg = 0
         I_CamVel = Vector3.zero; I_YawVel = 0; I_PitchVel = 0; I_RollVel = 0; heightVelocity = 0; fcJoy = Vector2.zero
@@ -673,13 +818,13 @@ local SS = State.SelfSpec
 local ssTM, ssPinch, ssPinchD, ssPan, ssConns = nil, {}, nil, Vector2.zero, {}
 local function startSSGesture()
     ssConns = {}
-    table.insert(ssConns, UserInputService.InputBegan:Connect(function(inp,gp) if gp or not SS.active or inp.UserInputType ~= Enum.UserInputType.Touch then return end table.insert(ssPinch, inp) ssTM = #ssPinch == 1 and inp or nil end))
-    table.insert(ssConns, UserInputService.InputChanged:Connect(function(inp)
+    table.insert(ssConns, TrackC(UserInputService.InputBegan:Connect(function(inp,gp) if gp or not SS.active or inp.UserInputType ~= Enum.UserInputType.Touch then return end table.insert(ssPinch, inp) ssTM = #ssPinch == 1 and inp or nil end)))
+    table.insert(ssConns, TrackC(UserInputService.InputChanged:Connect(function(inp)
         if not SS.active or inp.UserInputType ~= Enum.UserInputType.Touch then return end
         if #ssPinch == 1 and inp == ssTM then ssPan = ssPan + Vector2.new(inp.Delta.X, inp.Delta.Y)
         elseif #ssPinch >= 2 then local d = (ssPinch[1].Position - ssPinch[2].Position).Magnitude; if ssPinchD then local diff = d - ssPinchD; Camera.FieldOfView = math.clamp(Camera.FieldOfView - diff * 0.15, 10, 120); SS.radius = math.clamp(SS.radius - diff * 0.03, 3, 30) end; ssPinchD = d end
-    end))
-    table.insert(ssConns, UserInputService.InputEnded:Connect(function(inp) if inp.UserInputType ~= Enum.UserInputType.Touch then return end for i, v in ipairs(ssPinch) do if v == inp then table.remove(ssPinch, i) break end end ssPinchD = nil; ssTM = #ssPinch == 1 and ssPinch[1] or nil end))
+    end)))
+    table.insert(ssConns, TrackC(UserInputService.InputEnded:Connect(function(inp) if inp.UserInputType ~= Enum.UserInputType.Touch then return end for i, v in ipairs(ssPinch) do if v == inp then table.remove(ssPinch, i) break end end ssPinchD = nil; ssTM = #ssPinch == 1 and ssPinch[1] or nil end)))
 end
 local function stopSSGesture() for _, c in ipairs(ssConns) do c:Disconnect() end; ssConns = {}; ssTM = nil; ssPinch = {}; ssPinchD = nil; ssPan = Vector2.zero end
 local function startSelfSpecLoop()
@@ -723,11 +868,11 @@ local function stopSelfSpecLoop()
     RunService:UnbindFromRenderStep("XKIDSelfSpec"); Camera.CameraType = Enum.CameraType.Custom; Camera.FieldOfView = SS.origFov
     SS.active = false; SS.orbitYaw = 0; SS.orbitPitch = 20; SS.radius = 8; SS.height = 3; ssPan = Vector2.zero; SS._crashInit = nil
 end
-local function toggleSelfSpec(v)
+toggleSelfSpec = function(v)
     if v then
         if FC.active then toggleFreecam(false) end
         if State.Fly.active then toggleFly(false) end
-        if State.Spec.active then State.Spec.active = false; stopSpecLoop(); stopSpecCapture() end
+        if State.Spec.active then State.Spec.active = false; if stopSpecLoop then stopSpecLoop() end; if stopSpecCapture then stopSpecCapture() end end
         if Teleport.clickConn then Teleport.clickConn:Disconnect(); Teleport.clickConn = nil end
         SS.active = true; SS.origFov = Camera.FieldOfView; SS.orbitYaw = 0; SS.orbitPitch = 20
         SS.radius = SS.radius or 8; SS.height = SS.height or 3; SS.roll = 0; SS._crashInit = nil
@@ -737,9 +882,11 @@ end
 
 -- ================================ SPECTATE ================================
 local specTM, specPinch, specPinchD, specPan, specConns = nil, {}, nil, Vector2.zero, {}
-local function startSpecCapture()
-    table.insert(specConns, UserInputService.InputBegan:Connect(function(inp,gp) if gp or not State.Spec.active or inp.UserInputType ~= Enum.UserInputType.Touch then return end table.insert(specPinch, inp) specTM = #specPinch == 1 and inp or nil end))
-    table.insert(specConns, UserInputService.InputChanged:Connect(function(inp)
+
+-- FIX #2: Assign ke variabel forward-declared (bukan global)
+startSpecCapture = function()
+    table.insert(specConns, TrackC(UserInputService.InputBegan:Connect(function(inp,gp) if gp or not State.Spec.active or inp.UserInputType ~= Enum.UserInputType.Touch then return end table.insert(specPinch, inp) specTM = #specPinch == 1 and inp or nil end)))
+    table.insert(specConns, TrackC(UserInputService.InputChanged:Connect(function(inp)
         if not State.Spec.active or inp.UserInputType ~= Enum.UserInputType.Touch then return end
         if #specPinch == 1 and inp == specTM then specPan = specPan + Vector2.new(inp.Delta.X, inp.Delta.Y)
         elseif #specPinch >= 2 then
@@ -747,11 +894,11 @@ local function startSpecCapture()
             if specPinchD then local diff = d - specPinchD; Camera.FieldOfView = math.clamp(Camera.FieldOfView - diff * 0.15, 10, 120); if State.Spec.mode == "third" then State.Spec.dist = math.clamp(State.Spec.dist - diff * 0.03, 3, 30) end end
             specPinchD = d
         end
-    end))
-    table.insert(specConns, UserInputService.InputEnded:Connect(function(inp) if inp.UserInputType ~= Enum.UserInputType.Touch then return end for i, v in ipairs(specPinch) do if v == inp then table.remove(specPinch, i) break end end specPinchD = nil; specTM = #specPinch == 1 and specPinch[1] or nil end))
+    end)))
+    table.insert(specConns, TrackC(UserInputService.InputEnded:Connect(function(inp) if inp.UserInputType ~= Enum.UserInputType.Touch then return end for i, v in ipairs(specPinch) do if v == inp then table.remove(specPinch, i) break end end specPinchD = nil; specTM = #specPinch == 1 and specPinch[1] or nil end)))
 end
-local function stopSpecCapture() for _, c in ipairs(specConns) do c:Disconnect() end; specConns = {}; specTM = nil; specPinch = {}; specPinchD = nil; specPan = Vector2.zero end
-local function startSpecLoop()
+stopSpecCapture = function() for _, c in ipairs(specConns) do c:Disconnect() end; specConns = {}; specTM = nil; specPinch = {}; specPinchD = nil; specPan = Vector2.zero end
+startSpecLoop = function()
     RunService:BindToRenderStep("XKIDSpec", Enum.RenderPriority.Camera.Value + 1, function()
         if not State.Spec.active then return end
         pcall(function()
@@ -772,7 +919,7 @@ local function startSpecLoop()
         end)
     end)
 end
-local function stopSpecLoop() RunService:UnbindFromRenderStep("XKIDSpec") end
+stopSpecLoop = function() RunService:UnbindFromRenderStep("XKIDSpec") end
 
 -- ================================ HARD FLING ================================
 local hardFlingConn, hardFlingRampConn, hardFlingBAV = nil, nil, nil
@@ -787,7 +934,7 @@ end
 local function startHardFling()
     if State.HardFling.active then return end
     State.HardFling.active = true; State.Move.ncp = true; State.HardFling.currentPower = 0; State.HardFling.rampUpActive = true
-    local hrp = getRoot(); if hrp then hardFlingBAV = Instance.new("BodyAngularVelocity", hrp); hardFlingBAV.MaxTorque = Vector3.new(9e9,9e9,9e9); hardFlingBAV.P = 100000 end
+    local hrp = getRoot(); if hrp then hardFlingBAV = Instance.new("BodyAngularVelocity", hrp); hardFlingBAV.Name = "XKID_FlingBAV"; hardFlingBAV.MaxTorque = Vector3.new(9e9,9e9,9e9); hardFlingBAV.P = 100000 end
     local rampStart = tick()
     hardFlingRampConn = TrackC(RunService.Heartbeat:Connect(function()
         if not State.HardFling.rampUpActive then return end
@@ -805,7 +952,7 @@ end
 local function stopHardFling() stopHardFlingInternal(); notify("Hard Fling", "OFF", 1.5, "rotate-cw") end
 TrackC(LP.CharacterAdded:Connect(function() if State.HardFling.active then stopHardFlingInternal() end end))
 
--- ================================ FILTERS V3.44 (DARK SCREEN FIX) ================================
+-- ================================ FILTERS FINAL (DARK SCREEN FIX) ================================
 local FILTER_PRESETS = {
     Mendung_HD = { tint = Color3.fromRGB(180,185,200), sat = -0.3, con = 0.1, bri = -0.15, bloomI = 0.05, bloomS = 24, time = 10, lightB = 0.7 },
     Cool_Blue_HD = { tint = Color3.fromRGB(180,200,255), sat = 0.1, con = 0.15, bri = 0.05, bloomI = 0.2, bloomS = 24, time = 12, lightB = 1.2 },
@@ -852,13 +999,22 @@ local function syncSlidersFromSettings()
     if S.clockTime then pcall(function() S.clockTime:SetValue(State.FilterSettings.clockTime) end) end
 end
 
--- FIX: Restore environment scale ke nilai ASLI, bukan 0
 local function resetFilterOnly() 
     for _, v in pairs(Lighting:GetChildren()) do 
         if v.Name == "_XKID_FILTER" or v.Name == "_XKID_SHADE" or v.Name == "_XKID_WARMTH" or v.Name == "_XKID_VIGNETTE" or v.Name == "_XKID_ATMO" or v.Name == "_XKID_RAYS" then 
             v:Destroy() 
         end 
     end
+end
+
+-- FIX #1: Fungsi baru untuk restore SEMUA properti Lighting ke original
+local function restoreLightingOriginal()
+    pcall(function() Lighting.Ambient = originalLighting.Ambient end)
+    pcall(function() Lighting.OutdoorAmbient = originalLighting.OutdoorAmbient end)
+    pcall(function() Lighting.GlobalShadows = originalLighting.GlobalShadows end)
+    pcall(function() Lighting.FogEnd = originalLighting.FogEnd end)
+    pcall(function() Lighting.FogStart = originalLighting.FogStart end)
+    pcall(function() Lighting.FogColor = originalLighting.FogColor end)
     pcall(function() Lighting.EnvironmentSpecularScale = originalLighting.EnvironmentSpecularScale end)
     pcall(function() Lighting.EnvironmentDiffuseScale = originalLighting.EnvironmentDiffuseScale end)
 end
@@ -867,18 +1023,18 @@ local function resetToDefaultRoblox()
     resetFilterOnly()
     Lighting.ClockTime = originalLighting.ClockTime
     Lighting.Brightness = originalLighting.Brightness
-    Lighting.Ambient = originalLighting.Ambient
-    Lighting.OutdoorAmbient = originalLighting.OutdoorAmbient
-    Lighting.GlobalShadows = originalLighting.GlobalShadows
     Lighting.ExposureCompensation = originalLighting.ExposureCompensation
-    Lighting.FogEnd = originalLighting.FogEnd
-    pcall(function() Lighting.FogStart = originalLighting.FogStart end)
-    pcall(function() Lighting.FogColor = originalLighting.FogColor end)
+    restoreLightingOriginal()
     notify("Visuals", "Default (Original)", 1.5, "palette")
 end
 
 local function applyFilterSettings()
     resetFilterOnly()
+    -- FIX #1: Restore dulu semua properti Lighting yang mungkin diubah preset
+    restoreLightingOriginal()
+    Lighting.ExposureCompensation = 0
+    Lighting.FogEnd = originalLighting.FogEnd
+
     local fs = State.FilterSettings
     Lighting.Brightness = fs.lightB
     Lighting.ClockTime = fs.clockTime
@@ -929,13 +1085,8 @@ local function applyFilter(filterName)
     
     Lighting.ClockTime = originalLighting.ClockTime
     Lighting.Brightness = originalLighting.Brightness
-    Lighting.Ambient = originalLighting.Ambient
-    Lighting.OutdoorAmbient = originalLighting.OutdoorAmbient
-    Lighting.GlobalShadows = originalLighting.GlobalShadows
-    Lighting.FogEnd = originalLighting.FogEnd
     Lighting.ExposureCompensation = originalLighting.ExposureCompensation
-    pcall(function() Lighting.FogStart = originalLighting.FogStart end)
-    pcall(function() Lighting.FogColor = originalLighting.FogColor end)
+    restoreLightingOriginal()
     
     if filterName == "Default" then 
         State.FilterSettings.saturation = 0
@@ -954,7 +1105,11 @@ local function applyFilter(filterName)
         syncSlidersFromSettings()
         suppressFilterSettings = false
         
-        resetToDefaultRoblox() 
+        -- FIX #4: Langsung set original tanpa double resetFilterOnly
+        Lighting.ClockTime = originalLighting.ClockTime
+        Lighting.Brightness = originalLighting.Brightness
+        Lighting.ExposureCompensation = originalLighting.ExposureCompensation
+        notify("Visuals", "Default (Original)", 1.5, "palette")
         return 
     end
     
@@ -1005,9 +1160,10 @@ local function applyFilter(filterName)
         notify("Visuals", filterName, 2, "palette")
     end
 end
+
 -- ================================ UI WINDOW ================================
 local Window = WindUI:CreateWindow({
-    Title = "XKID_HUB V3.44", Icon = "bluetooth", Author = "@WTF.XKID", Folder = "XKIDHub",
+    Title = "XKID_HUB FINAL", Icon = "bluetooth", Author = "@WTF.XKID", Folder = "XKIDHub",
     Size = UDim2.fromOffset(360, 320), Transparent = true, Theme = "Crimson", SideBarWidth = 160,
     User = { Enabled = true, Anonymous = false }, Topbar = { Height = 40, ButtonsType = "Default" },
 })
@@ -1016,8 +1172,14 @@ pcall(function() WindUI:SetNotificationLower(true) end)
 pcall(function() Window.User:SetDisplayName(LP.DisplayName); Window.User:SetUsername("@" .. LP.Name) end)
 Window:EditOpenButton({ Title = "WTF.XKID", Icon = "github", CornerRadius = UDim.new(1,0), StrokeThickness = 2, StrokeColor = Color3.fromRGB(255,70,120), Enabled = true, Draggable = true, Scale = 0.72 })
 local FpsTag = Window:Tag({ Title = "FPS: -- | Ping: --", Color = Color3.fromRGB(255,215,0), Icon = "activity" })
-local VerTag = Window:Tag({ Title = "V3.44", Color = Color3.fromRGB(255,215,0), Icon = "tag" })
-task.spawn(function() while getgenv()._XKID_RUNNING do task.wait(1) if FpsTag and FpsTag.SetTitle then FpsTag:SetTitle("FPS: " .. sharedFPS .. " | Ping: " .. sharedPing .. "ms") end end end)
+local VerTag = Window:Tag({ Title = "FINAL", Color = Color3.fromRGB(255,215,0), Icon = "tag" })
+TrackT(task.spawn(function()
+    while getgenv()._XKID_RUNNING do
+        task.wait(1)
+        if not FpsTag then break end
+        if FpsTag.SetTitle then pcall(function() FpsTag:SetTitle("FPS: " .. sharedFPS .. " | Ping: " .. sharedPing .. "ms") end) end
+    end
+end))
 
 -- ================================ TAB: INFORMASI ================================
 local TabInfo = Window:Tab({ Title = "Informasi", Icon = "activity" })
@@ -1025,9 +1187,9 @@ local function getExecutor() pcall(function() local e = identifyexecutor() if e 
 local execName = getExecutor(); local accountAge = LP.AccountAge .. " days"
 local avatarImage = "rbxthumb://type=AvatarHeadShot&id=" .. LP.UserId .. "&w=420&h=420"
 local afkStatusParagraph = TabInfo:Paragraph({ Title = "YooWssp!!, " .. LP.DisplayName, Desc = "Executor: " .. execName .. "\nAccount Age: " .. accountAge .. "\nUserID: " .. LP.UserId .. "\nFPS: " .. sharedFPS, Image = avatarImage, ImageSize = 80 })
-task.spawn(function() while getgenv()._XKID_RUNNING do task.wait(1); pcall(function() afkStatusParagraph:SetDesc("Executor: " .. execName .. "\nAccount Age: " .. accountAge .. "\nUserID: " .. LP.UserId .. "\nFPS: " .. sharedFPS) end) end end)
+TrackT(task.spawn(function() while getgenv()._XKID_RUNNING do task.wait(1); pcall(function() afkStatusParagraph:SetDesc("Executor: " .. execName .. "\nAccount Age: " .. accountAge .. "\nUserID: " .. LP.UserId .. "\nFPS: " .. sharedFPS) end) end end))
 local infoParagraph = TabInfo:Paragraph({ Title = "💀 " .. LP.DisplayName, Desc = "Loading..." })
-task.spawn(function()
+TrackT(task.spawn(function()
     while getgenv()._XKID_RUNNING do
         task.wait(1)
         pcall(function()
@@ -1041,8 +1203,8 @@ task.spawn(function()
             infoParagraph:SetDesc(string.format("⏳ AFK Triggers [%s]\n%s %d%%\nTriggers: %d | Status: %s\n\n⏱ Uptime: %s\n📱 %s | 🚀 %s\n🎮 %s\n👥 %d/%d Players", AFKSystem.mode, bar, triggerMod, triggerCount, afkStatus, uptime, (onMobile and "Mobile" or "PC"), execName, (cachedMapName or "Loading..."), #Players:GetPlayers(), Players.MaxPlayers))
         end)
     end
-end)
-TabInfo:Section({ Title = "🔗 Discord", Icon = "message-circle", Box = true }):Button({ Title = "Copy Discord Link", Desc = "discord.gg/bzumc2u96", Callback = function() pcall(function() setclipboard("https://discord.gg/bzumc2u96") end) notify("System", "Link copied", 2, "copy") end })
+end))
+TabInfo:Section({ Title = "🔗 Discord", Icon = "message-circle", Box = true }):Button({ Title = "Copy Discord Link", Desc = "discord.gg/bzumc2u96", Callback = function() pcall(function() setclipboard("https://discord.gg/bzumc2u96") end); notify("System", "Link copied", 2, "copy") end })
 
 -- ================================ TAB: CHARACTER ================================
 local TabChar = Window:Tab({ Title = "Character", Icon = "fingerprint" })
@@ -1209,10 +1371,18 @@ secChat:Button({ Title = "Refresh List", Callback = function() pcall(function() 
 chatLogPanel = secChat:Paragraph({ Title = "Console", Desc = "Belum ada chat..." })
 secChat:Button({ Title = "Clear Log", Callback = function() State.Utility.chatHistory = {}; pcall(function() chatLogPanel:SetDesc("Belum ada chat...") end); notify("Logger", "Log cleared", 1.5, "message-square") end })
 
-task.spawn(function()
+TrackT(task.spawn(function()
+    local lastMsgCache = {}
     local function onChat(senderName, senderDisplay, message)
         if not State.Utility.chatLog then return end
         if #State.Utility.chatTargets == 0 then return end
+
+        local key = senderName .. ":" .. tostring(message)
+        if lastMsgCache[key] and (tick() - lastMsgCache[key]) < 0.5 then
+            return
+        end
+        lastMsgCache[key] = tick()
+
         local csN = senderName:lower():match("^%s*(.-)%s*$")
         local csD = senderDisplay and senderDisplay:lower():match("^%s*(.-)%s*$") or ""
         for _, target in ipairs(State.Utility.chatTargets) do
@@ -1226,14 +1396,36 @@ task.spawn(function()
             end
         end
     end
+
     if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
-        pcall(function() TrackC(TextChatService.MessageReceived:Connect(function(msg) if msg.TextSource then local player = Players:GetPlayerByUserId(msg.TextSource.UserId); if player then onChat(player.Name, player.DisplayName, msg.Text) end end end)) end)
+        pcall(function()
+            TrackC(TextChatService.MessageReceived:Connect(function(msg)
+                if msg.TextSource then
+                    local player = Players:GetPlayerByUserId(msg.TextSource.UserId)
+                    if player then
+                        onChat(player.Name, player.DisplayName, msg.Text)
+                    end
+                end
+            end))
+        end)
+    else
+        local function connectLegacyChat(player)
+            pcall(function()
+                TrackC(player.Chatted:Connect(function(msg)
+                    onChat(player.Name, player.DisplayName, msg)
+                end))
+            end)
+        end
+        for _, p in pairs(Players:GetPlayers()) do
+            if p ~= LP then connectLegacyChat(p) end
+        end
+        TrackC(Players.PlayerAdded:Connect(function(p)
+            if p ~= LP then connectLegacyChat(p) end
+        end))
     end
-    local function connectLegacyChat(player) pcall(function() TrackC(player.Chatted:Connect(function(msg) onChat(player.Name, player.DisplayName, msg) end)) end) end
-    for _, p in pairs(Players:GetPlayers()) do if p ~= LP then connectLegacyChat(p) end end
-    TrackC(Players.PlayerAdded:Connect(function(p) if p ~= LP then connectLegacyChat(p) end end))
-end)
-task.spawn(function()
+end))
+
+TrackT(task.spawn(function()
     while getgenv()._XKID_RUNNING do
         task.wait(0.5)
         if chatLogPanel and State.Utility.chatLog then
@@ -1245,16 +1437,16 @@ task.spawn(function()
             end)
         end
     end
-end)
+end))
 
 -- ================================ TAB: PROTECTION ================================
 local TabProt = Window:Tab({ Title = "Protection", Icon = "shield-half" })
 local secProt = TabProt:Section({ Title = "Protection Protocols", Icon = "shield-check", Box = true })
 local afkMainToggle = secProt:Toggle({ Title = "Anti AFK", Default = true, Callback = function(v) toggleAntiAFK(v); task.wait(0.2); pcall(function() afkMainToggle:SetState(v) end); pcall(function() afkMainToggle:SetValue(v) end) end })
-task.spawn(function() task.wait(1); pcall(function() afkMainToggle:SetState(true) end); pcall(function() afkMainToggle:SetValue(true) end) end)
+TrackT(task.spawn(function() task.wait(1); pcall(function() afkMainToggle:SetState(true) end); pcall(function() afkMainToggle:SetValue(true) end) end))
 local origToggle = secProt:Toggle({ Title = "AFK Original Mode", Default = true, Callback = function(v) if v then setAFKMode("Original"); pcall(function() liteToggle:SetState(false) end); pcall(function() liteToggle:SetValue(false) end) end; notify("AFK Mode", v and "Original" or "Lite", 1.5, "shield") end })
 local liteToggle = secProt:Toggle({ Title = "AFK Lite Mode", Default = false, Callback = function(v) if v then setAFKMode("Lite"); pcall(function() origToggle:SetState(false) end); pcall(function() origToggle:SetValue(false) end) end; notify("AFK Mode", v and "Lite" or "Original", 1.5, "shield") end })
-task.spawn(function() task.wait(1.2); pcall(function() origToggle:SetState(true) end); pcall(function() origToggle:SetValue(true) end); pcall(function() liteToggle:SetState(false) end); pcall(function() liteToggle:SetValue(false) end) end)
+TrackT(task.spawn(function() task.wait(1.2); pcall(function() origToggle:SetState(true) end); pcall(function() origToggle:SetValue(true) end); pcall(function() liteToggle:SetState(false) end); pcall(function() liteToggle:SetValue(false) end) end))
 secProt:Button({ Title = "Stuck Fix", Desc = "Get unstuck from walls/ground", Callback = function() local r, h = getRoot(), getHum(); if r then r.Anchored = false; r.CFrame = r.CFrame + Vector3.new(0,3,0) end; if h then h.Sit = false; h:ChangeState(Enum.HumanoidStateType.Jumping) end; notify("Protection", "Stuck fix applied", 2, "wrench") end })
 
 local secSrv = TabProt:Section({ Title = "Server Control", Icon = "server", Box = true })
@@ -1295,18 +1487,14 @@ secFile:Button({ Title = "Refresh Files", Callback = function() pcall(function()
 
 -- ================================ INIT ================================
 getgenv()._XKID_UI_LOADING = false
-notify("System", "XKID_HUB V3.44 AKTIF — Dark Screen Fixed", 3, "rocket")
+notify("System", "XKID_HUB AKTIF!!", 3, "rocket")
 
 end)  -- CLOSE ERROR WRAPPER
 
 if not ERROR_NOTIFY_OK and ERROR_MSG then
     pcall(function()
         game:GetService("StarterGui"):SetCore("SendNotification", {
-            Title = "❌ XKID V3.44 ERROR",
+            Title = "❌ XKID FINAL ERROR",
             Text = tostring(ERROR_MSG):sub(1, 300),
             Duration = 15,
-            Icon = "rbxassetid://12187365364"
-        })
-    end)
-    warn("[XKID V3.44] Script error: " .. tostring(ERROR_MSG))
-end
+            Icon = "rb
