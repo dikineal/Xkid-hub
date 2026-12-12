@@ -1,11 +1,11 @@
--- @XKID SCRIPT FINAL v3
+-- @XKID SCRIPT FINAL v3 FIXED
 -- by @WTF.XKID | Roblox Build For Mobile/PC
--- Changelog v3:
--- - Hapus efek bounce, ganti preset Cinematic smooth (video-ready)
--- - Tambah fitur POV (Roblox default & Custom)
--- - Tambah fitur Lock Camera to Character (tracking)
--- - Pindah tombol Drone Engine ke atas hotbar
--- - KEPT: Semua fitur v2
+-- Changelog v3 FIXED:
+-- - Fixed syntax error & function order (POV, CamLock)
+-- - Fixed forward declaration startSpecCapture/startSpecLoop
+-- - Tombol Freecam UI dipindah ke atas hotbar
+-- - Preset Cinematic diubah jadi smooth (no bounce)
+-- - KEPT: Semua fitur v2 & FINAL
 
 local ERROR_NOTIFY_OK, ERROR_MSG = pcall(function()
 
@@ -22,13 +22,12 @@ local StatsService = game:GetService("Stats")
 local CoreGui = game:GetService("CoreGui")
 local StarterGui = game:GetService("StarterGui")
 local TextChatService = game:GetService("TextChatService")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local LP = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 local onMobile = not UserInputService.KeyboardEnabled
 
 -- ============================================================================
--- COMPLETE CLEANUP ENGINE
+-- CLEANUP ENGINE
 -- ============================================================================
 local function CleanupAll()
     getgenv()._XKID_RUNNING = false
@@ -186,8 +185,8 @@ local State = {
     SelfSpec = { active = false, mode = "Cinematic Orbit", dist = 8, height = 3, orbitYaw = 0, orbitPitch = 20, fov = 70, origFov = 70, roll = 0, radius = 8, speed = 1, distanceMult = 1, heightOffset = 0, _crashInit = nil, _crashStartRadius = 8, bpm = 90, _revealInit = nil, _craneInit = nil },
     ESP = { active = false, cache = getgenv()._XKID_ESP_CACHE, maxDrawDistance = 300, highlightMode = false, boxColor_N = Color3.fromRGB(255,0,0), boxColor_S = Color3.fromRGB(220,20,60), boxColor_G = Color3.fromRGB(255,165,0), tracerColor_N = Color3.fromRGB(255,0,0), tracerColor_S = Color3.fromRGB(220,20,60), tracerColor_G = Color3.fromRGB(255,165,0), nameColor = Color3.fromRGB(255,255,255) },
     Spec = { active = false, target = nil, mode = "third", dist = 8, origFov = 70, orbitYaw = 0, orbitPitch = 0, isSelf = false },
-    POV = { active = false, mode = "Custom", savedFov = 70, savedOffset = Vector3.new(0, 0.5, 0) },
-    CamLock = { active = false, mode = "Orbit", fov = 70 }
+    POV = { active = false, mode = "Custom", savedFov = 70 },
+    CamLock = { active = false, fov = 70 }
 }
 
 local function getRoot() return LP.Character and LP.Character:FindFirstChild("HumanoidRootPart") end
@@ -580,17 +579,31 @@ local function toggleFly(v)
     end)
 end
 
--- ================================ POV & CAM LOCK ================================
-local function togglePOV(v, mode)
-    State.POV.mode = mode or State.POV.mode
+-- ================================ FORWARD DECLARATIONS ================================
+local toggleSelfSpec, stopSpecLoop, stopSpecCapture, startSpecLoop, startSpecCapture, togglePOV, toggleCamLock
+
+-- ================================ POV & CAM LOCK ENGINE ================================
+local function startPOVLoop()
+    RunService:UnbindFromRenderStep("XKIDPOV")
+    RunService:BindToRenderStep("XKIDPOV", Enum.RenderPriority.Camera.Value + 1, function()
+        if not State.POV.active then return end
+        local head = getHead()
+        if head then
+            Camera.CFrame = head.CFrame * CFrame.new(0, 0, -0.5)
+        end
+    end)
+end
+togglePOV = function(v, mode)
+    if mode then State.POV.mode = mode end
     if not v then
         State.POV.active = false
         RunService:UnbindFromRenderStep("XKIDPOV")
         Camera.CameraType = Enum.CameraType.Custom
         Camera.FieldOfView = State.POV.savedFov
-        if getHead() then getHead().LocalTransparencyModifier = 0 end
-        for _, v in ipairs(LP.Character:GetDescendants()) do
-            if v:IsA("BasePart") and v.Name ~= "HumanoidRootPart" then v.LocalTransparencyModifier = 0 end
+        if LP.Character then
+            for _, p in ipairs(LP.Character:GetDescendants()) do
+                if p:IsA("BasePart") then p.LocalTransparencyModifier = 0 end
+            end
         end
         notify("POV", "OFF", 1.5, "eye")
         return
@@ -602,23 +615,32 @@ local function togglePOV(v, mode)
         Camera.CameraSubject = getHum()
     else
         Camera.CameraType = Enum.CameraType.Scriptable
-        RunService:BindToRenderStep("XKIDPOV", Enum.RenderPriority.Camera.Value + 1, function()
-            if not State.POV.active then return end
-            local head = getHead()
-            if head then
-                local offsetCF = CFrame.new(0, 0, -0.5)
-                Camera.CFrame = head.CFrame * offsetCF
+        startPOVLoop()
+        if LP.Character then
+            for _, p in ipairs(LP.Character:GetDescendants()) do
+                if p:IsA("BasePart") and p.Name ~= "HumanoidRootPart" then p.LocalTransparencyModifier = 1 end
             end
-        end)
-        if getHead() then getHead().LocalTransparencyModifier = 1 end
-        for _, v in ipairs(LP.Character:GetDescendants()) do
-            if v:IsA("BasePart") and v.Name ~= "HumanoidRootPart" then v.LocalTransparencyModifier = 1 end
         end
     end
     notify("POV", "ON (" .. State.POV.mode .. ")", 1.5, "eye")
 end
 
-local function toggleCamLock(v)
+local function startCamLockLoop()
+    RunService:UnbindFromRenderStep("XKIDCamLock")
+    RunService:BindToRenderStep("XKIDCamLock", Enum.RenderPriority.Camera.Value + 1, function(dt)
+        if not State.CamLock.active then return end
+        local hrp = getRoot()
+        if hrp then
+            Camera.CameraType = Enum.CameraType.Scriptable
+            local targetPos = hrp.Position + Vector3.new(0, 2, 0)
+            -- Posisi kamera dinamis ngikutin rotasi karakter
+            local camPos = hrp.CFrame * CFrame.new(0, 3, 9)
+            local safeDt = math.clamp(dt, 0.001, 0.05)
+            Camera.CFrame = Camera.CFrame:Lerp(CFrame.new(camPos.Position, targetPos), safeDt * 10)
+        end
+    end)
+end
+toggleCamLock = function(v)
     State.CamLock.active = v
     if not v then
         RunService:UnbindFromRenderStep("XKIDCamLock")
@@ -628,17 +650,7 @@ local function toggleCamLock(v)
         return
     end
     State.CamLock.fov = Camera.FieldOfView
-    RunService:BindToRenderStep("XKIDCamLock", Enum.RenderPriority.Camera.Value + 1, function()
-        if not State.CamLock.active then return end
-        local targetHrp = getRoot()
-        if targetHrp then
-            Camera.CameraType = Enum.CameraType.Scriptable
-            local lookAtPos = targetHrp.Position + Vector3.new(0, 2, 0)
-            local camPos = targetHrp.Position + Vector3.new(0, 5, 8) -- Kamera di depan/atas, ngadep karakter
-            -- Smooth follow
-            Camera.CFrame = Camera.CFrame:Lerp(CFrame.new(camPos, lookAtPos), 0.2)
-        end
-    end)
+    startCamLockLoop()
     notify("Cam Lock", "ON", 1.5, "video")
 end
 
@@ -646,7 +658,7 @@ end
 local FC = { active = false, pos = Vector3.zero, pitchDeg = 0, yawDeg = 0, rollDeg = 0, speed = 3, sens = 0.25, origFov = 70, savedWalkSpeed = 16, savedJumpPower = 50, fovVel = 0 }
 local I_CamVel, I_YawVel, I_PitchVel, I_RollVel, heightVelocity = Vector3.zero, 0, 0, 0, 0
 local fcMoveTouch, fcMoveSt, fcJoy, fcRotTouch, fcRotLast, fcKeysHeld, fcConns = nil, nil, Vector2.zero, nil, nil, {}, {}
-local FC_UI_Btns = { up = false, down = false, rollLeft = false, rollRight = false, zoomIn = false, zoomOut = false, reset = false }
+local FC_UI_Btns = { up = false, down = false, rollLeft = false, rollRight = false, zoomIn = false, zoomOut = false }
 local FC_UI_Hidden = false
 local fcButtons = {}
 local freecamLockBP, freecamLockBG, lockedPos, lockedCF, lockRenderStepConnected = nil, nil, nil, nil, false
@@ -694,9 +706,8 @@ local function makeFCBtn(name, txt, pos, actionKey)
     return b
 end
 
--- POSISI BARU: DI ATAS HOTBAR (0.82, 0.85)
+-- POSISI: DI ATAS HOTBAR (baseY 0.82)
 local baseY = 0.82
-
 makeFCBtn("BtnRollL", "L", UDim2.new(1,-100,baseY,-14), "rollLeft")
 makeFCBtn("BtnRollR", "R", UDim2.new(1,-36,baseY,-14), "rollRight")
 makeFCBtn("BtnUp", "↑", UDim2.new(1,-68,baseY,-42), "up")
@@ -864,8 +875,6 @@ local function fullCleanupFreecam()
     for _, b in ipairs(fcButtons) do b.Visible = true end
 end
 
-local toggleSelfSpec, stopSpecLoop, stopSpecCapture
-
 local function toggleFreecam(v)
     if v then
         if State.Fly.active then toggleFly(false) end
@@ -922,10 +931,8 @@ local function startSelfSpecLoop()
             local mode = SS.mode or "Cinematic Orbit"
             local t = tick()
             local bpm = SS.bpm or 90
-            local beat = (t * bpm / 60) % 1
 
             if #ssPinch == 0 and pan.Magnitude < 0.01 then
-                -- Smooth Cinematic Presets (No Bounce)
                 if mode == "Cinematic Orbit" then
                     SS.orbitYaw = SS.orbitYaw + safeDt * 15 * speed
                     SS.orbitPitch = SS.orbitPitch + (10 - SS.orbitPitch) * safeDt * 1.5
@@ -1382,7 +1389,7 @@ secSelfSpec:Slider({ Title = "BPM (Beat Sync)", Step = 5, Value = { Min = 60, Ma
 
 -- FITUR POV & CAM LOCK
 local secPOV = TabCamVis:Section({ Title = "POV & Camera Lock", Icon = "video", Box = true })
-secPOV:Toggle({ Title = "Enable POV", Desc = "Kamera dari mata karakter", Default = false, Callback = function(v) togglePOV(v, "Custom") end })
+secPOV:Toggle({ Title = "Enable POV", Desc = "Kamera dari mata karakter", Default = false, Callback = function(v) togglePOV(v) end })
 secPOV:Dropdown({ Title = "POV Mode", Values = {"Custom", "Roblox"}, Default = "Custom", Callback = function(v) State.POV.mode = v; if State.POV.active then togglePOV(false); task.wait(0.1); togglePOV(true, v) end end })
 secPOV:Toggle({ Title = "Lock Camera to Character", Desc = "Kamera selalu ngadep karakter (tracking)", Default = false, Callback = function(v) toggleCamLock(v) end })
 
