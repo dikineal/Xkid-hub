@@ -1,4 +1,4 @@
--- @XKID_HUB v2.1 (Delta Safe Scoped Build)
+-- @XKID_HUB v2.2 (Delta Safe Scoped Build)
 -- by @WTF.XKID | Optimized for Mi Pad 7 & ROG Phone 3
 
 local ERROR_NOTIFY_OK, ERROR_MSG = pcall(function()
@@ -69,6 +69,9 @@ local function CleanupAll()
             for _, desc in ipairs(LP.Character:GetDescendants()) do
                 if desc:IsA("BodyMover") or desc.Name:find("XKID_") then
                     desc:Destroy()
+                elseif desc:IsA("Motor6D") and desc:GetAttribute("XKID_OrigC0") ~= nil then
+                    desc.C0 = desc:GetAttribute("XKID_OrigC0")
+                    desc:SetAttribute("XKID_OrigC0", nil)
                 elseif desc:IsA("BasePart") or desc:IsA("Decal") then
                     if desc:GetAttribute("XKID_OrigTrans") ~= nil then
                         desc.LocalTransparencyModifier = desc:GetAttribute("XKID_OrigTrans")
@@ -173,21 +176,23 @@ local function notify(title, content, duration, icon)
 end
 
 local State = {
-    Move = { ws = 16, jp = 50, ncp = false, infJ = nil, flyS = 60 },
+    Move = { ws = 16, jp = 50, ncp = false, infJ = nil, flyS = 60, animSpeed = 1 },
     Fly = { active = false, bv = nil, bg = nil, _keys = {} },
     HardFling = { active = false, power = 10000, currentPower = 0, rampUpActive = false },
-    Security = { afkActive = true, shiftLock = false, shiftLockGyro = nil },
+    Security = { afkActive = true, shiftLock = false, shiftLockGyro = nil, antiVoid = false, voidLimit = -120, lastSafeCF = nil, antiFling = false, promptAura = false, promptRange = 18 },
     Freeze = { active = false, conn = nil, anchorBackup = nil, humBackup = nil },
+    Pose = { headX = 0, headY = 0, lArmX = 0, lArmZ = 0, rArmX = 0, rArmZ = 0, lLegX = 0, rLegX = 0 },
     Cinema = { hideUI = false, cachedGuis = {}, deviceLayout = "Auto" },
     POV = { active = false, mode = "First Person", fov = 80, origFov = 70, offsetX = 0, offsetY = 0.15, offsetZ = -0.35, hideHead = true, yaw = 0, pitch = 0, _rotTouch = nil, _rotLast = nil, _conns = {} },
     Avatar = { isRefreshing = false },
-    Utility = { chatLog = false, chatTargets = {}, chatHistory = {} },
+    Utility = { chatLog = false, chatTargets = {}, chatHistory = {}, fpsBoost = false },
     FilterSettings = { saturation = 0, contrast = 0, brightness = 0, exposure = 0, shade = 0, warmth = 0, vignette = 0, bloomI = 0, bloomS = 24, lightB = originalLighting.Brightness, clockTime = originalLighting.ClockTime },
     FilterSliders = {},
     SelfSpec = { active = false, mode = "Orbit 360", dist = 8, height = 2.2, orbitYaw = 0, orbitPitch = 15, fov = 70, origFov = 70, roll = 0, radius = 8, speed = 1, distanceMult = 1, heightOffset = 0, damping = 6, fullBodyLock = false, _smoothPos = nil, _revealInit = nil, _craneInit = nil },
     ESP = { active = false, cache = getgenv()._XKID_ESP_CACHE, maxDrawDistance = 300, highlightMode = false, boxColor_N = Color3.fromRGB(255,0,0), boxColor_S = Color3.fromRGB(220,20,60), boxColor_G = Color3.fromRGB(255,165,0), tracerColor_N = Color3.fromRGB(255,0,0), tracerColor_S = Color3.fromRGB(220,20,60), tracerColor_G = Color3.fromRGB(255,165,0), nameColor = Color3.fromRGB(255,255,255) },
     Spec = { active = false, target = nil, mode = "third", dist = 8, origFov = 70, orbitYaw = 0, orbitPitch = 0, isSelf = false },
     AutoClick = { active = false, showCursors = true, lockCursors = false, clickMode = "Hybrid", seqMode = "Sequential", interval = 0.15, holdTime = 0, count = 1, targets = {}, ui = nil, thread = nil },
+    Macro = { recording = false, playing = false, loop = true, steps = {}, lastTick = 0, thread = nil },
     FC = { active = false, pos = Vector3.zero, pitchDeg = 0, yawDeg = 0, rollDeg = 0, speed = 3, sens = 0.25, origFov = 70, savedWalkSpeed = 16, savedJumpPower = 50, fovVel = 0, targetLock = false, fullBodyAutoFrame = true, btnMeta = {}, activeHolds = {}, lockBtn = nil, lockStroke = nil, lockInd = nil, resetBtn = nil },
     Stats = { startTime = os.time(), mapName = nil, lastMapCheck = 0, fps = 60, ping = 0 },
     Fn = {}
@@ -230,7 +235,7 @@ do
     TrackT(task.spawn(function() while getgenv()._XKID_RUNNING do task.wait(300); collectgarbage("step") end end))
 end
 
--- ================================ NOCLIP & POSE LOCK ================================
+-- ================================ NOCLIP, POSE LOCK, AVATAR POSE & EMOTES ================================
 do
     local Noclip = false
     local NoclipConnection = nil
@@ -266,6 +271,52 @@ do
         State.Move.ncp = state
     end
     TrackC(LP.CharacterAdded:Connect(function() task.wait(1); if Noclip then enableNoclip() end end))
+
+    -- Avatar Pose Editor (R15 & R6 Motor6D)
+    local function findJoint(char, names)
+        for _, d in ipairs(char:GetDescendants()) do
+            if d:IsA("Motor6D") then
+                for _, n in ipairs(names) do
+                    if d.Name == n then return d end
+                end
+            end
+        end
+        return nil
+    end
+
+    State.Fn.applyAvatarPose = function()
+        local char = LP.Character
+        if not char then return end
+        local P = State.Pose
+        local joints = {
+            { j = findJoint(char, {"Neck"}), rx = P.headX, ry = P.headY, rz = 0 },
+            { j = findJoint(char, {"LeftShoulder", "Left Shoulder"}), rx = P.lArmX, ry = 0, rz = P.lArmZ },
+            { j = findJoint(char, {"RightShoulder", "Right Shoulder"}), rx = P.rArmX, ry = 0, rz = P.rArmZ },
+            { j = findJoint(char, {"LeftHip", "Left Hip"}), rx = P.lLegX, ry = 0, rz = 0 },
+            { j = findJoint(char, {"RightHip", "Right Hip"}), rx = P.rLegX, ry = 0, rz = 0 },
+        }
+        for _, item in ipairs(joints) do
+            if item.j then
+                if item.j:GetAttribute("XKID_OrigC0") == nil then
+                    item.j:SetAttribute("XKID_OrigC0", item.j.C0)
+                end
+                local orig = item.j:GetAttribute("XKID_OrigC0")
+                item.j.C0 = orig * CFrame.Angles(math.rad(item.rx), math.rad(item.ry), math.rad(item.rz))
+            end
+        end
+    end
+
+    State.Fn.resetAvatarPose = function()
+        State.Pose = { headX = 0, headY = 0, lArmX = 0, lArmZ = 0, rArmX = 0, rArmZ = 0, lLegX = 0, rLegX = 0 }
+        local char = LP.Character
+        if not char then return end
+        for _, d in ipairs(char:GetDescendants()) do
+            if d:IsA("Motor6D") and d:GetAttribute("XKID_OrigC0") ~= nil then
+                d.C0 = d:GetAttribute("XKID_OrigC0")
+                d:SetAttribute("XKID_OrigC0", nil)
+            end
+        end
+    end
 
     State.Fn.enableFreeze = function()
         State.Freeze.active = true
@@ -315,9 +366,39 @@ do
         task.wait(1)
         if State.Freeze.active then State.Fn.disableFreeze(); task.wait(0.3); State.Fn.enableFreeze() end
     end))
+
+    -- Emote & Animation Speed
+    State.Fn.playEmote = function(cmd)
+        pcall(function()
+            if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
+                local ch = TextChatService.TextChannels:FindFirstChild("RBXGeneral")
+                if ch then ch:SendAsync(cmd) end
+            else
+                local say = game:GetService("ReplicatedStorage"):FindFirstChild("DefaultChatSystemChatEvents")
+                if say and say:FindFirstChild("SayMessageRequest") then
+                    say.SayMessageRequest:FireServer(cmd, "All")
+                end
+            end
+        end)
+        notify("Emote", cmd, 1.5, "sparkles")
+    end
+
+    TrackC(RunService.Heartbeat:Connect(function()
+        local spd = State.Move.animSpeed or 1
+        if spd == 1 then return end
+        local hum = getHum()
+        if hum then
+            local anim = hum:FindFirstChildOfClass("Animator")
+            if anim then
+                for _, track in ipairs(anim:GetPlayingAnimationTracks()) do
+                    if track.Speed ~= spd then pcall(function() track:AdjustSpeed(spd) end) end
+                end
+            end
+        end
+    end))
 end
 
--- ================================ ANTI-AFK, SHIFT LOCK, RESPAWN, WARP ================================
+-- ================================ SHIELD: ANTI-AFK, ANTI-VOID, ANTI-FLING, PROMPT AURA ================================
 local AFKSystem = { active = true, mode = "Standard", idleConn = nil, backupTimer = nil, inputBegan = nil, inputChanged = nil, origTriggers = 0, liteTriggers = 0, _lastInput = nil, _liteJumpCounter = 0 }
 do
     local function getVU()
@@ -382,6 +463,72 @@ do
     State.Fn.toggleAntiAFK = function(v) AFKSystem.active = v; State.Security.afkActive = v; if v then startAFKSystem(); notify("Anti-AFK", "Active", 1.5, "shield") else stopAFKSystem(); notify("Anti-AFK", "Off", 1.5, "shield") end end
     TrackT(task.spawn(function() task.wait(0.5); startAFKSystem() end))
 
+    -- Anti-Void / Fall Save
+    TrackC(RunService.Heartbeat:Connect(function()
+        if not State.Security.antiVoid then return end
+        local hrp = getRoot()
+        if not hrp then return end
+        if isOnGround() and hrp.Position.Y > (State.Security.voidLimit + 10) then
+            State.Security.lastSafeCF = hrp.CFrame
+        elseif hrp.Position.Y < State.Security.voidLimit then
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+            if State.Security.lastSafeCF then
+                hrp.CFrame = State.Security.lastSafeCF + Vector3.new(0, 4, 0)
+            else
+                hrp.CFrame = CFrame.new(hrp.Position.X, 50, hrp.Position.Z)
+            end
+            notify("Anti-Void", "Saved from fall", 1.5, "shield-alert")
+        end
+    end))
+
+    -- Anti-Fling Shield (Disable other players' collision)
+    TrackC(RunService.Stepped:Connect(function()
+        if not State.Security.antiFling then return end
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LP and p.Character then
+                for _, part in ipairs(p.Character:GetDescendants()) do
+                    if part:IsA("BasePart") and part.CanCollide then
+                        part.CanCollide = false
+                    end
+                end
+            end
+        end
+    end))
+
+    -- Prompt Aura (Auto Trigger ProximityPrompts in Range)
+    TrackT(task.spawn(function()
+        while getgenv()._XKID_RUNNING do
+            task.wait(0.25)
+            if State.Security.promptAura then
+                local hrp = getRoot()
+                if hrp then
+                    local maxR = State.Security.promptRange or 18
+                    for _, desc in ipairs(workspace:GetDescendants()) do
+                        if desc:IsA("ProximityPrompt") and desc.Enabled then
+                            local parentPart = desc.Parent
+                            local pos = nil
+                            if parentPart and parentPart:IsA("BasePart") then pos = parentPart.Position
+                            elseif parentPart and parentPart:IsA("Model") and parentPart.PrimaryPart then pos = parentPart.PrimaryPart.Position
+                            elseif parentPart and parentPart:IsA("Attachment") then pos = parentPart.WorldPosition end
+                            if pos and (pos - hrp.Position).Magnitude <= maxR then
+                                pcall(function()
+                                    if fireproximityprompt then
+                                        fireproximityprompt(desc)
+                                    else
+                                        desc:InputHoldBegin()
+                                        task.delay(desc.HoldDuration or 0.05, function() pcall(function() desc:InputHoldEnd() end) end)
+                                    end
+                                end)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end))
+
+    -- Shift Lock, Respawn, Tap Warp
     State.Fn.toggleShiftLock = function(v)
         State.Security.shiftLock = v
         if v then
@@ -451,7 +598,7 @@ do
     end
 end
 
--- ================================ MULTI-TARGET AUTO CLICKER ================================
+-- ================================ MULTI-TARGET AUTO CLICKER & MACRO RECORDER ================================
 do
     local AC = State.AutoClick
     local ACUI = Instance.new("ScreenGui")
@@ -496,6 +643,7 @@ do
             end)
         end
     end
+    State.Fn.performSingleTap = performSingleTap
 
     State.Fn.rebuildAutoClickCursors = function()
         for _, t in ipairs(AC.targets) do
@@ -590,6 +738,56 @@ do
         else
             if not AC.showCursors then ACUI.Enabled = false end
             notify("Auto Clicker", "Off", 1.5, "mouse-pointer-click")
+        end
+    end
+
+    -- Macro Recorder (Record screen taps + delays)
+    local M = State.Macro
+    TrackC(UserInputService.InputBegan:Connect(function(inp, gp)
+        if not M.recording or gp then return end
+        if inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseButton1 then
+            local now = tick()
+            local delaySec = (M.lastTick > 0) and math.clamp(now - M.lastTick, 0.05, 10) or 0.1
+            M.lastTick = now
+            table.insert(M.steps, { x = inp.Position.X, y = inp.Position.Y, delay = delaySec })
+        end
+    end))
+
+    State.Fn.toggleMacroRecord = function(v)
+        M.recording = v
+        if v then
+            M.steps = {}
+            M.lastTick = tick()
+            notify("Macro", "Recording taps...", 2, "circle-dot")
+        else
+            notify("Macro", "Saved " .. #M.steps .. " steps", 2, "check-circle")
+        end
+    end
+
+    State.Fn.toggleMacroPlay = function(v)
+        M.playing = v
+        if M.thread then pcall(function() task.cancel(M.thread) end); M.thread = nil end
+        if v then
+            if #M.steps == 0 then
+                M.playing = false
+                notify("Macro", "No recorded steps", 2, "circle-alert")
+                return
+            end
+            M.thread = TrackT(task.spawn(function()
+                repeat
+                    for _, st in ipairs(M.steps) do
+                        if not M.playing or not getgenv()._XKID_RUNNING then break end
+                        task.wait(st.delay)
+                        if not M.playing or not getgenv()._XKID_RUNNING then break end
+                        performSingleTap(Vector2.new(st.x, st.y))
+                    end
+                    task.wait(0.1)
+                until not M.loop or not M.playing or not getgenv()._XKID_RUNNING
+                M.playing = false
+            end))
+            notify("Macro", "Playing (" .. #M.steps .. " steps)", 1.5, "play")
+        else
+            notify("Macro", "Stopped", 1.5, "square")
         end
     end
 end
@@ -988,10 +1186,6 @@ do
         return b, uis, ind
     end
 
-    -- Grid 3x3 tepat di bawah ikon tas game (kanan bawah, di atas tombol Jump):
-    -- Row 0: [👁] [🎯] [⟲]
-    -- Row 1: [ L] [ ↑] [ R]
-    -- Row 2: [ +] [ ↓] [ -]
     local eyeBtn = makeFCBtn("BtnEye", "👁", 2, 0, nil, true)
     FC.lockBtn, FC.lockStroke, FC.lockInd = makeFCBtn("BtnLockChar", "🎯", 1, 0, nil, true)
     FC.resetBtn = makeFCBtn("BtnReset", "⟲", 0, 0, nil, true)
@@ -1311,7 +1505,6 @@ do
         end
     end
 
-    -- CINEMATIC CAM (PURE CINEMATIC — NO BOUNCE)
     local SS = State.SelfSpec
     local ssTM, ssPinch, ssPinchD, ssPan, ssConns = nil, {}, nil, Vector2.zero, {}
     local function startSSGesture()
@@ -1477,7 +1670,7 @@ do
     end
 end
 
--- ================================ COLOR GRADING (FILTERS) ================================
+-- ================================ COLOR GRADING & FPS BOOST ================================
 do
     local FILTER_PRESETS = {
         Mendung_HD = { tint = Color3.fromRGB(180,185,200), sat = -0.3, con = 0.1, bri = -0.15, bloomI = 0.05, bloomS = 24, time = 10, lightB = 0.7 },
@@ -1646,11 +1839,40 @@ do
             notify("Color Grading", filterName, 2, "palette")
         end
     end
+
+    -- FPS Boost / Potato Mode
+    State.Fn.applyFPSBoost = function()
+        State.Utility.fpsBoost = true
+        pcall(function()
+            Lighting.GlobalShadows = false
+            Lighting.FogEnd = 9e9
+            settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+        end)
+        for _, v in ipairs(Lighting:GetChildren()) do
+            if v:IsA("PostEffect") and not v.Name:find("_XKID_") then
+                pcall(function() v.Enabled = false end)
+            end
+        end
+        for _, obj in ipairs(workspace:GetDescendants()) do
+            if obj:IsA("BasePart") then
+                pcall(function()
+                    obj.Material = Enum.Material.Plastic
+                    obj.Reflectance = 0
+                    obj.CastShadow = false
+                end)
+            elseif obj:IsA("Decal") or obj:IsA("Texture") then
+                pcall(function() obj.Transparency = 1 end)
+            elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Smoke") or obj:IsA("Fire") or obj:IsA("Sparkles") then
+                pcall(function() obj.Enabled = false end)
+            end
+        end
+        notify("FPS Boost", "Potato Mode Applied", 2, "zap")
+    end
 end
 
 -- ================================ UI WINDOW & TABS ================================
 local Window = WindUI:CreateWindow({
-    Title = "XKID_HUB v2.1", Icon = "bluetooth", Author = "@WTF.XKID", Folder = "XKIDHub",
+    Title = "XKID_HUB v2.2", Icon = "bluetooth", Author = "@WTF.XKID", Folder = "XKIDHub",
     Size = UDim2.fromOffset(360, 320), Transparent = true, Theme = "Crimson", SideBarWidth = 155,
     User = { Enabled = true, Anonymous = false }, Topbar = { Height = 40, ButtonsType = "Default" },
 })
@@ -1661,7 +1883,7 @@ Window:EditOpenButton({ Title = "WTF.XKID", Icon = "github", CornerRadius = UDim
 
 do
     local FpsTag = Window:Tag({ Title = "FPS: -- | Ping: --", Color = Color3.fromRGB(255,215,0), Icon = "activity" })
-    Window:Tag({ Title = "v2.1", Color = Color3.fromRGB(255,215,0), Icon = "tag" })
+    Window:Tag({ Title = "v2.2", Color = Color3.fromRGB(255,215,0), Icon = "tag" })
     TrackT(task.spawn(function()
         while getgenv()._XKID_RUNNING do
             task.wait(1)
@@ -1710,8 +1932,19 @@ do
     secAbi:Slider({ Title = "Flight Speed", Step = 1, Value = { Min = 10, Max = 300, Default = 60 }, Callback = function(v) State.Move.flyS = v end })
     secAbi:Toggle({ Title = "Phase / NoClip", Default = false, Callback = function(v) State.Fn.SetNoclip(v); notify("Phase", v and "Active" or "Off", 1.5, "ghost") end })
 
-    local secFreeze = TabChar:Section({ Title = "Pose Lock", Icon = "snowflake", Box = true })
-    secFreeze:Toggle({ Title = "Freeze Avatar", Desc = "Lock character pose in place", Default = false, Callback = function(v) if v then State.Fn.enableFreeze() else State.Fn.disableFreeze() end end })
+    local secEmote = TabChar:Section({ Title = "Emotes & Anim", Icon = "sparkles", Box = true })
+    secEmote:Dropdown({ Title = "Play Emote", Values = { "/e dance", "/e dance2", "/e dance3", "/e wave", "/e point", "/e cheer", "/e laugh" }, Default = "/e dance", Callback = function(v) State.Fn.playEmote(v) end })
+    secEmote:Slider({ Title = "Anim Speed", Step = 0.1, Value = { Min = 0.1, Max = 3.0, Default = 1.0 }, Callback = function(v) State.Move.animSpeed = v end })
+
+    local secFreeze = TabChar:Section({ Title = "Pose Lock & Editor", Icon = "snowflake", Box = true })
+    secFreeze:Toggle({ Title = "Freeze Avatar", Desc = "Lock character in place", Default = false, Callback = function(v) if v then State.Fn.enableFreeze() else State.Fn.disableFreeze() end end })
+    secFreeze:Slider({ Title = "Head Pitch", Step = 5, Value = { Min = -60, Max = 60, Default = 0 }, Callback = function(v) State.Pose.headX = v; State.Fn.applyAvatarPose() end })
+    secFreeze:Slider({ Title = "Head Yaw", Step = 5, Value = { Min = -70, Max = 70, Default = 0 }, Callback = function(v) State.Pose.headY = v; State.Fn.applyAvatarPose() end })
+    secFreeze:Slider({ Title = "Left Arm Raise", Step = 5, Value = { Min = -160, Max = 160, Default = 0 }, Callback = function(v) State.Pose.lArmX = v; State.Fn.applyAvatarPose() end })
+    secFreeze:Slider({ Title = "Right Arm Raise", Step = 5, Value = { Min = -160, Max = 160, Default = 0 }, Callback = function(v) State.Pose.rArmX = v; State.Fn.applyAvatarPose() end })
+    secFreeze:Slider({ Title = "Left Leg Pose", Step = 5, Value = { Min = -90, Max = 90, Default = 0 }, Callback = function(v) State.Pose.lLegX = v; State.Fn.applyAvatarPose() end })
+    secFreeze:Slider({ Title = "Right Leg Pose", Step = 5, Value = { Min = -90, Max = 90, Default = 0 }, Callback = function(v) State.Pose.rLegX = v; State.Fn.applyAvatarPose() end })
+    secFreeze:Button({ Title = "Reset Pose", Callback = function() State.Fn.resetAvatarPose(); notify("Avatar Pose", "Reset", 1.5, "rotate-ccw") end })
 
     local secCamLock = TabChar:Section({ Title = "View Lock", Icon = "lock", Box = true })
     secCamLock:Toggle({ Title = "Shift Lock", Default = false, Callback = function(v) State.Fn.toggleShiftLock(v) end })
@@ -1738,6 +1971,12 @@ do
     secAC:Dropdown({ Title = "Tap Order", Values = { "Sequential", "Simultaneous" }, Default = "Sequential", Callback = function(v) State.AutoClick.seqMode = v end })
     secAC:Slider({ Title = "Interval (sec)", Step = 0.05, Value = { Min = 0.05, Max = 5.0, Default = 0.15 }, Callback = function(v) State.AutoClick.interval = v end })
     secAC:Slider({ Title = "Hold Duration (sec)", Step = 0.05, Value = { Min = 0, Max = 3.0, Default = 0 }, Callback = function(v) State.AutoClick.holdTime = v end })
+
+    local secMacro = TabChar:Section({ Title = "Macro Recorder", Icon = "circle-dot", Box = true })
+    secMacro:Toggle({ Title = "Record Taps", Desc = "Record screen tap positions & timing", Default = false, Callback = function(v) State.Fn.toggleMacroRecord(v) end })
+    secMacro:Toggle({ Title = "Play Macro", Default = false, Callback = function(v) State.Fn.toggleMacroPlay(v) end })
+    secMacro:Toggle({ Title = "Loop Playback", Default = true, Callback = function(v) State.Macro.loop = v end })
+    secMacro:Button({ Title = "Clear Macro", Callback = function() State.Macro.steps = {}; notify("Macro", "Cleared", 1.5, "trash-2") end })
 end
 
 -- TAB: TELEPORT
@@ -1979,14 +2218,21 @@ end
 -- TAB: SHIELD
 do
     local TabProt = Window:Tab({ Title = "Shield", Icon = "shield-half" })
-    local secProt = TabProt:Section({ Title = "Anti-Kick & Fix", Icon = "shield-check", Box = true })
+    local secProt = TabProt:Section({ Title = "Anti-Kick & Protection", Icon = "shield-check", Box = true })
     local afkMainToggle, origToggle, liteToggle
     afkMainToggle = secProt:Toggle({ Title = "Anti-AFK", Default = true, Callback = function(v) State.Fn.toggleAntiAFK(v); task.wait(0.2); pcall(function() afkMainToggle:SetState(v) end); pcall(function() afkMainToggle:SetValue(v) end) end })
     TrackT(task.spawn(function() task.wait(1); pcall(function() afkMainToggle:SetState(true) end); pcall(function() afkMainToggle:SetValue(true) end) end))
     origToggle = secProt:Toggle({ Title = "Mode: Standard", Default = true, Callback = function(v) if v then State.Fn.setAFKMode("Standard"); pcall(function() liteToggle:SetState(false) end); pcall(function() liteToggle:SetValue(false) end) end; notify("Anti-AFK", v and "Standard" or "Active", 1.5, "shield") end })
     liteToggle = secProt:Toggle({ Title = "Mode: Active", Default = false, Callback = function(v) if v then State.Fn.setAFKMode("Active"); pcall(function() origToggle:SetState(false) end); pcall(function() origToggle:SetValue(false) end) end; notify("Anti-AFK", v and "Active" or "Standard", 1.5, "shield") end })
     TrackT(task.spawn(function() task.wait(1.2); pcall(function() origToggle:SetState(true) end); pcall(function() origToggle:SetValue(true) end); pcall(function() liteToggle:SetState(false) end); pcall(function() liteToggle:SetValue(false) end) end))
+
+    secProt:Toggle({ Title = "Anti-Void (Fall Save)", Desc = "Teleport back if falling into void", Default = false, Callback = function(v) State.Security.antiVoid = v; notify("Anti-Void", v and "Active" or "Off", 1.5, "shield-alert") end })
+    secProt:Toggle({ Title = "Anti-Fling Shield", Desc = "Block collision from other players", Default = false, Callback = function(v) State.Security.antiFling = v; notify("Anti-Fling", v and "Active" or "Off", 1.5, "shield") end })
     secProt:Button({ Title = "Unstuck", Desc = "Fix stuck position", Callback = function() local r, h = getRoot(), getHum(); if r then r.Anchored = false; r.CFrame = r.CFrame + Vector3.new(0,3,0) end; if h then h.Sit = false; h:ChangeState(Enum.HumanoidStateType.Jumping) end; notify("Unstuck", "Applied", 2, "wrench") end })
+
+    local secAura = TabProt:Section({ Title = "Prompt Aura", Icon = "radio", Box = true })
+    secAura:Toggle({ Title = "Auto Interact Aura", Desc = "Auto-trigger nearby ProximityPrompts", Default = false, Callback = function(v) State.Security.promptAura = v; notify("Prompt Aura", v and "Active" or "Off", 1.5, "radio") end })
+    secAura:Slider({ Title = "Aura Radius", Step = 2, Value = { Min = 6, Max = 50, Default = 18 }, Callback = function(v) State.Security.promptRange = v end })
 
     local secSrv = TabProt:Section({ Title = "Session", Icon = "server", Box = true })
     secSrv:Button({ Title = "Rejoin Server", Desc = "Reconnect to current instance", Callback = function() pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LP) end); notify("Session", "Rejoining...", 2, "server") end })
@@ -2015,12 +2261,15 @@ end
 -- TAB: SYSTEM
 do
     local TabSet = Window:Tab({ Title = "System", Icon = "panels-top-left" })
+    local secPerf = TabSet:Section({ Title = "Performance", Icon = "zap", Box = true })
+    secPerf:Button({ Title = "FPS Boost (Potato Mode)", Desc = "Strip shadows, decals & particles for 60-120 FPS", Callback = State.Fn.applyFPSBoost })
+
     TabSet:Section({ Title = "Appearance", Icon = "palette", Box = true }):Dropdown({ Title = "Hub Theme", Values = { "Dark", "Light", "Rose", "Sky", "Emerald", "Violet", "Red", "Amber", "Indigo", "Midnight", "Crimson" }, Default = "Crimson", Callback = function(v) WindUI:SetTheme(v) end })
     local secFile = TabSet:Section({ Title = "Profiles", Icon = "folder", Box = true })
-    local cfgName = "XKID_Profile_V21"; local currentConfig = "Empty"
-    secFile:Input({ Title = "Profile Name", Value = "XKID_Profile_V21", Callback = function(v) cfgName = v end })
-    local function saveConfig() if executor.has_writefile then pcall(function() if not isfolder("XKID_HUB") then makefolder("XKID_HUB") end; local d = { Move = { ws = State.Move.ws, jp = State.Move.jp, flyS = State.Move.flyS }, ESP = { maxDrawDistance = State.ESP.maxDrawDistance, highlightMode = State.ESP.highlightMode }, Security = { shiftLock = State.Security.shiftLock }, HardFling = { power = State.HardFling.power }, Cinema = { deviceLayout = State.Cinema.deviceLayout, mode = State.SelfSpec.mode, speed = State.SelfSpec.speed, distanceMult = State.SelfSpec.distanceMult, heightOffset = State.SelfSpec.heightOffset, damping = State.SelfSpec.damping, fullBodyLock = State.SelfSpec.fullBodyLock }, Freecam = { speed = State.FC.speed, sens = State.FC.sens, fullBodyAutoFrame = State.FC.fullBodyAutoFrame }, POV = { mode = State.POV.mode, fov = State.POV.fov, offsetY = State.POV.offsetY, hideHead = State.POV.hideHead }, AutoClick = { count = State.AutoClick.count, interval = State.AutoClick.interval, holdTime = State.AutoClick.holdTime, clickMode = State.AutoClick.clickMode, seqMode = State.AutoClick.seqMode }, FilterSettings = State.FilterSettings }; writefile("XKID_HUB/" .. cfgName .. ".json", HttpService:JSONEncode(d)); notify("Profile", "Saved • " .. cfgName, 2, "save") end) else notify("Profile", "Writefile unsupported", 2, "circle-alert") end end
-    local function loadConfig(selected) if selected == "Empty" then return end; pcall(function() if executor.has_readfile and isfile and isfile("XKID_HUB/" .. selected .. ".json") then local d = HttpService:JSONDecode(readfile("XKID_HUB/" .. selected .. ".json")); if d then if d.Move then State.Move.ws = d.Move.ws or 16; State.Move.jp = d.Move.jp or 50; State.Move.flyS = d.Move.flyS or 60; local h = getHum(); if h then h.WalkSpeed = State.Move.ws; h.UseJumpPower = true; h.JumpPower = State.Move.jp end end; if d.ESP then State.ESP.maxDrawDistance = d.ESP.maxDrawDistance or 300; State.ESP.highlightMode = d.ESP.highlightMode or false end; if d.HardFling then State.HardFling.power = d.HardFling.power or 10000 end; if d.Cinema then State.Cinema.deviceLayout = d.Cinema.deviceLayout or "Auto"; State.SelfSpec.mode = d.Cinema.mode or "Orbit 360"; State.SelfSpec.speed = d.Cinema.speed or 1; State.SelfSpec.distanceMult = d.Cinema.distanceMult or 1; State.SelfSpec.heightOffset = d.Cinema.heightOffset or 0; State.SelfSpec.damping = d.Cinema.damping or 6; State.SelfSpec.fullBodyLock = d.Cinema.fullBodyLock or false; State.Fn.applyDeviceButtonLayout() end; if d.Freecam then State.FC.speed = d.Freecam.speed or 3; State.FC.sens = d.Freecam.sens or 0.25; State.FC.fullBodyAutoFrame = (d.Freecam.fullBodyAutoFrame ~= false) end; if d.POV then State.POV.mode = d.POV.mode or "First Person"; State.POV.fov = d.POV.fov or 80; State.POV.offsetY = d.POV.offsetY or 0.15; State.POV.hideHead = (d.POV.hideHead ~= false) end; if d.AutoClick then State.AutoClick.count = d.AutoClick.count or 1; State.AutoClick.interval = d.AutoClick.interval or 0.15; State.AutoClick.holdTime = d.AutoClick.holdTime or 0; State.AutoClick.clickMode = d.AutoClick.clickMode or "Hybrid"; State.AutoClick.seqMode = d.AutoClick.seqMode or "Sequential"; State.Fn.rebuildAutoClickCursors() end; if d.FilterSettings then for k, v in pairs(d.FilterSettings) do State.FilterSettings[k] = v end; State.Fn.syncSlidersFromSettings(); State.Fn.applyFilterSettings() end; notify("Profile", "Loaded • " .. selected, 2, "folder-open") end end end) end
+    local cfgName = "XKID_Profile_V22"; local currentConfig = "Empty"
+    secFile:Input({ Title = "Profile Name", Value = "XKID_Profile_V22", Callback = function(v) cfgName = v end })
+    local function saveConfig() if executor.has_writefile then pcall(function() if not isfolder("XKID_HUB") then makefolder("XKID_HUB") end; local d = { Move = { ws = State.Move.ws, jp = State.Move.jp, flyS = State.Move.flyS, animSpeed = State.Move.animSpeed }, ESP = { maxDrawDistance = State.ESP.maxDrawDistance, highlightMode = State.ESP.highlightMode }, Security = { shiftLock = State.Security.shiftLock, antiVoid = State.Security.antiVoid, antiFling = State.Security.antiFling, promptAura = State.Security.promptAura, promptRange = State.Security.promptRange }, HardFling = { power = State.HardFling.power }, Cinema = { deviceLayout = State.Cinema.deviceLayout, mode = State.SelfSpec.mode, speed = State.SelfSpec.speed, distanceMult = State.SelfSpec.distanceMult, heightOffset = State.SelfSpec.heightOffset, damping = State.SelfSpec.damping, fullBodyLock = State.SelfSpec.fullBodyLock }, Freecam = { speed = State.FC.speed, sens = State.FC.sens, fullBodyAutoFrame = State.FC.fullBodyAutoFrame }, POV = { mode = State.POV.mode, fov = State.POV.fov, offsetY = State.POV.offsetY, hideHead = State.POV.hideHead }, AutoClick = { count = State.AutoClick.count, interval = State.AutoClick.interval, holdTime = State.AutoClick.holdTime, clickMode = State.AutoClick.clickMode, seqMode = State.AutoClick.seqMode }, FilterSettings = State.FilterSettings }; writefile("XKID_HUB/" .. cfgName .. ".json", HttpService:JSONEncode(d)); notify("Profile", "Saved • " .. cfgName, 2, "save") end) else notify("Profile", "Writefile unsupported", 2, "circle-alert") end end
+    local function loadConfig(selected) if selected == "Empty" then return end; pcall(function() if executor.has_readfile and isfile and isfile("XKID_HUB/" .. selected .. ".json") then local d = HttpService:JSONDecode(readfile("XKID_HUB/" .. selected .. ".json")); if d then if d.Move then State.Move.ws = d.Move.ws or 16; State.Move.jp = d.Move.jp or 50; State.Move.flyS = d.Move.flyS or 60; State.Move.animSpeed = d.Move.animSpeed or 1; local h = getHum(); if h then h.WalkSpeed = State.Move.ws; h.UseJumpPower = true; h.JumpPower = State.Move.jp end end; if d.ESP then State.ESP.maxDrawDistance = d.ESP.maxDrawDistance or 300; State.ESP.highlightMode = d.ESP.highlightMode or false end; if d.Security then State.Security.antiVoid = d.Security.antiVoid or false; State.Security.antiFling = d.Security.antiFling or false; State.Security.promptAura = d.Security.promptAura or false; State.Security.promptRange = d.Security.promptRange or 18 end; if d.HardFling then State.HardFling.power = d.HardFling.power or 10000 end; if d.Cinema then State.Cinema.deviceLayout = d.Cinema.deviceLayout or "Auto"; State.SelfSpec.mode = d.Cinema.mode or "Orbit 360"; State.SelfSpec.speed = d.Cinema.speed or 1; State.SelfSpec.distanceMult = d.Cinema.distanceMult or 1; State.SelfSpec.heightOffset = d.Cinema.heightOffset or 0; State.SelfSpec.damping = d.Cinema.damping or 6; State.SelfSpec.fullBodyLock = d.Cinema.fullBodyLock or false; State.Fn.applyDeviceButtonLayout() end; if d.Freecam then State.FC.speed = d.Freecam.speed or 3; State.FC.sens = d.Freecam.sens or 0.25; State.FC.fullBodyAutoFrame = (d.Freecam.fullBodyAutoFrame ~= false) end; if d.POV then State.POV.mode = d.POV.mode or "First Person"; State.POV.fov = d.POV.fov or 80; State.POV.offsetY = d.POV.offsetY or 0.15; State.POV.hideHead = (d.POV.hideHead ~= false) end; if d.AutoClick then State.AutoClick.count = d.AutoClick.count or 1; State.AutoClick.interval = d.AutoClick.interval or 0.15; State.AutoClick.holdTime = d.AutoClick.holdTime or 0; State.AutoClick.clickMode = d.AutoClick.clickMode or "Hybrid"; State.AutoClick.seqMode = d.AutoClick.seqMode or "Sequential"; State.Fn.rebuildAutoClickCursors() end; if d.FilterSettings then for k, v in pairs(d.FilterSettings) do State.FilterSettings[k] = v end; State.Fn.syncSlidersFromSettings(); State.Fn.applyFilterSettings() end; notify("Profile", "Loaded • " .. selected, 2, "folder-open") end end end) end
     secFile:Button({ Title = "Save Profile", Callback = saveConfig })
     local configDrop = secFile:Dropdown({ Title = "Load Profile", Values = getConfigList(), Callback = function(selected) currentConfig = selected; loadConfig(selected) end })
     secFile:Button({ Title = "Delete Profile", Callback = function() if currentConfig ~= "Empty" and currentConfig ~= "" and executor.has_listfiles then pcall(function() if isfile and delfile and isfile("XKID_HUB/" .. currentConfig .. ".json") then delfile("XKID_HUB/" .. currentConfig .. ".json"); pcall(function() configDrop:Refresh(getConfigList()) end); currentConfig = "Empty"; notify("Profile", "Deleted", 2, "trash-2") end end) end end })
@@ -2029,15 +2278,15 @@ end
 
 -- ================================ INIT ================================
 getgenv()._XKID_UI_LOADING = false
-notify("XKID_HUB v2.1", "Ready • " .. detectDeviceProfile(), 3, "rocket")
+notify("XKID_HUB v2.2", "Ready • " .. detectDeviceProfile(), 3, "rocket")
 
 end)
 
 if not ERROR_NOTIFY_OK and ERROR_MSG then
-    warn("[XKID v2.1 Error] " .. tostring(ERROR_MSG))
+    warn("[XKID v2.2 Error] " .. tostring(ERROR_MSG))
     pcall(function()
         game:GetService("StarterGui"):SetCore("SendNotification", {
-            Title = "XKID v2.1 Error",
+            Title = "XKID v2.2 Error",
             Text = tostring(ERROR_MSG):sub(1, 300),
             Duration = 15
         })
