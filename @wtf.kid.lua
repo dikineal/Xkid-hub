@@ -1,14 +1,11 @@
--- @XKID SCRIPT FINAL v2
+-- @XKID SCRIPT FINAL v3
 -- by @WTF.XKID | Roblox Build For Mobile/PC
--- Changelog v2 (dari FINAL):
--- - Cinematic Director: dt asli (bukan hardcode), 12 preset Dance Cinematic baru, BPM slider
--- - Freecam UI: tombol mini 28x28, transparan 0.6, tulisan tipis
--- - Roll kamera tanpa batas (360 wrap)
--- - Tombol Reset Kamera (⟲)
--- - Floating Cinematic Button (🎬) bisa drag
--- - Freecam zoom smooth (lerp)
--- - Cleanup roll/pitch/yaw saat freecam OFF
--- - KEPT: Semua fitur FINAL
+-- Changelog v3:
+-- - Hapus efek bounce, ganti preset Cinematic smooth (video-ready)
+-- - Tambah fitur POV (Roblox default & Custom)
+-- - Tambah fitur Lock Camera to Character (tracking)
+-- - Pindah tombol Drone Engine ke atas hotbar
+-- - KEPT: Semua fitur v2
 
 local ERROR_NOTIFY_OK, ERROR_MSG = pcall(function()
 
@@ -45,7 +42,7 @@ local function CleanupAll()
         for _, th in ipairs(getgenv()._XKID_THREADS) do pcall(function() task.cancel(th) end) end
     end
     getgenv()._XKID_THREADS = {}
-    for _, name in ipairs({"XKIDFreecam", "XKIDFly", "XKIDSpec", "XKIDSelfSpec", "XKIDShiftLock", "XKIDFreecamLock"}) do
+    for _, name in ipairs({"XKIDFreecam", "XKIDFly", "XKIDSpec", "XKIDSelfSpec", "XKIDShiftLock", "XKIDFreecamLock", "XKIDPOV", "XKIDCamLock"}) do
         pcall(function() RunService:UnbindFromRenderStep(name) end)
     end
     if getgenv()._XKID_ESP_CACHE then
@@ -100,7 +97,6 @@ local function CleanupAll()
         end
         UserInputService.MouseBehavior = Enum.MouseBehavior.Default
     end)
-    -- Hapus sisa BodyPosition/BodyGyro Freecam di HRP
     pcall(function()
         local chr = LP and LP.Character
         local hrp = chr and chr:FindFirstChild("HumanoidRootPart")
@@ -143,10 +139,7 @@ local WindUI = (function()
 end)()
 
 local executor = { name = "Unknown", has_writefile = false, has_readfile = false, has_listfiles = false, has_isfolder = false, has_makefolder = false }
-pcall(function()
-    local e = identifyexecutor and identifyexecutor() or getexecutorname and getexecutorname() or "Unknown"
-    executor.name = e
-end)
+pcall(function() local e = identifyexecutor and identifyexecutor() or getexecutorname and getexecutorname() or "Unknown"; executor.name = e end)
 executor.has_writefile = type(writefile) == "function"
 executor.has_readfile = type(readfile) == "function"
 executor.has_listfiles = type(listfiles) == "function"
@@ -168,17 +161,11 @@ pcall(function() if setfpscap then setfpscap(120) end end)
 getgenv()._XKID_UI_LOADING = true
 
 local originalLighting = {
-    ClockTime = Lighting.ClockTime,
-    Brightness = Lighting.Brightness,
-    Ambient = Lighting.Ambient,
-    OutdoorAmbient = Lighting.OutdoorAmbient,
-    GlobalShadows = Lighting.GlobalShadows,
-    ExposureCompensation = Lighting.ExposureCompensation,
-    FogEnd = Lighting.FogEnd,
-    FogStart = Lighting.FogStart,
-    FogColor = Lighting.FogColor,
-    EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale,
-    EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
+    ClockTime = Lighting.ClockTime, Brightness = Lighting.Brightness, Ambient = Lighting.Ambient,
+    OutdoorAmbient = Lighting.OutdoorAmbient, GlobalShadows = Lighting.GlobalShadows,
+    ExposureCompensation = Lighting.ExposureCompensation, FogEnd = Lighting.FogEnd,
+    FogStart = Lighting.FogStart, FogColor = Lighting.FogColor,
+    EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale, EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
 }
 
 local function notify(title, content, duration, icon)
@@ -196,13 +183,16 @@ local State = {
     Utility = { chatLog = false, chatTargets = {}, chatHistory = {} },
     FilterSettings = { saturation = 0, contrast = 0, brightness = 0, exposure = 0, shade = 0, warmth = 0, vignette = 0, bloomI = 0, bloomS = 24, lightB = originalLighting.Brightness, clockTime = originalLighting.ClockTime },
     FilterSliders = {},
-    SelfSpec = { active = false, mode = "Orbit 360", dist = 8, height = 3, orbitYaw = 0, orbitPitch = 20, fov = 70, origFov = 70, roll = 0, radius = 8, speed = 1, distanceMult = 1, heightOffset = 0, _crashInit = nil, _crashStartRadius = 8, bpm = 90, _revealInit = nil, _craneInit = nil },
+    SelfSpec = { active = false, mode = "Cinematic Orbit", dist = 8, height = 3, orbitYaw = 0, orbitPitch = 20, fov = 70, origFov = 70, roll = 0, radius = 8, speed = 1, distanceMult = 1, heightOffset = 0, _crashInit = nil, _crashStartRadius = 8, bpm = 90, _revealInit = nil, _craneInit = nil },
     ESP = { active = false, cache = getgenv()._XKID_ESP_CACHE, maxDrawDistance = 300, highlightMode = false, boxColor_N = Color3.fromRGB(255,0,0), boxColor_S = Color3.fromRGB(220,20,60), boxColor_G = Color3.fromRGB(255,165,0), tracerColor_N = Color3.fromRGB(255,0,0), tracerColor_S = Color3.fromRGB(220,20,60), tracerColor_G = Color3.fromRGB(255,165,0), nameColor = Color3.fromRGB(255,255,255) },
-    Spec = { active = false, target = nil, mode = "third", dist = 8, origFov = 70, orbitYaw = 0, orbitPitch = 0, isSelf = false }
+    Spec = { active = false, target = nil, mode = "third", dist = 8, origFov = 70, orbitYaw = 0, orbitPitch = 0, isSelf = false },
+    POV = { active = false, mode = "Custom", savedFov = 70, savedOffset = Vector3.new(0, 0.5, 0) },
+    CamLock = { active = false, mode = "Orbit", fov = 70 }
 }
 
 local function getRoot() return LP.Character and LP.Character:FindFirstChild("HumanoidRootPart") end
 local function getHum() return LP.Character and LP.Character:FindFirstChildOfClass("Humanoid") end
+local function getHead() local c = LP.Character; if not c then return nil end; return c:FindFirstChild("Head") or c:FindFirstChild("HumanoidRootPart") end
 local function getDisplayNames() local t = {}; for _, p in pairs(Players:GetPlayers()) do if p ~= LP then table.insert(t, p.DisplayName) end end; if #t == 0 then table.insert(t, "N/A") end; return t end
 local function getDisplayNamesWithSelf() local t = { "[Self]" }; for _, p in pairs(Players:GetPlayers()) do if p ~= LP then table.insert(t, p.DisplayName) end end; if #t == 1 then table.insert(t, "N/A") end; return t end
 local function findPlayerByDisplay(str) if str == "[Self]" then return LP end; for _, p in pairs(Players:GetPlayers()) do if p.DisplayName == str or p.Name == str then return p end end; return nil end
@@ -215,9 +205,7 @@ local function isOnGround() local r = getRoot(); if not r then return false end;
 local Noclip = false
 local NoclipConnection = nil
 local SavedCollision = {}
-
 local function getCharacter() return LP.Character or LP.CharacterAdded:Wait() end
-
 local function enableNoclip()
     local Character = getCharacter()
     SavedCollision = {}
@@ -284,9 +272,7 @@ local function disableFreeze()
     local hrp = getRoot(); local hum = getHum()
     if hrp and State.Freeze.anchorBackup ~= nil then hrp.Anchored = State.Freeze.anchorBackup end
     if hum and State.Freeze.humBackup then
-        hum.WalkSpeed = State.Freeze.humBackup.WalkSpeed
-        hum.JumpPower = State.Freeze.humBackup.JumpPower
-        hum.AutoRotate = State.Freeze.humBackup.AutoRotate
+        hum.WalkSpeed = State.Freeze.humBackup.WalkSpeed; hum.JumpPower = State.Freeze.humBackup.JumpPower; hum.AutoRotate = State.Freeze.humBackup.AutoRotate
         for _, state in pairs({ Enum.HumanoidStateType.FallingDown, Enum.HumanoidStateType.Ragdoll, Enum.HumanoidStateType.Physics, Enum.HumanoidStateType.PlatformStanding }) do
             pcall(function() hum:SetStateEnabled(state, true) end)
         end
@@ -294,10 +280,7 @@ local function disableFreeze()
     State.Freeze.anchorBackup = nil; State.Freeze.humBackup = nil
     notify("Freeze Mode", "OFF", 1.5, "snowflake")
 end
-TrackC(LP.CharacterAdded:Connect(function()
-    task.wait(1)
-    if State.Freeze.active then disableFreeze(); task.wait(0.3); enableFreeze() end
-end))
+TrackC(LP.CharacterAdded:Connect(function() task.wait(1); if State.Freeze.active then disableFreeze(); task.wait(0.3); enableFreeze() end end))
 
 local START_TIME = os.time()
 local cachedMapName = nil
@@ -597,11 +580,73 @@ local function toggleFly(v)
     end)
 end
 
--- ================================ FREECAM (MINI UI) ================================
+-- ================================ POV & CAM LOCK ================================
+local function togglePOV(v, mode)
+    State.POV.mode = mode or State.POV.mode
+    if not v then
+        State.POV.active = false
+        RunService:UnbindFromRenderStep("XKIDPOV")
+        Camera.CameraType = Enum.CameraType.Custom
+        Camera.FieldOfView = State.POV.savedFov
+        if getHead() then getHead().LocalTransparencyModifier = 0 end
+        for _, v in ipairs(LP.Character:GetDescendants()) do
+            if v:IsA("BasePart") and v.Name ~= "HumanoidRootPart" then v.LocalTransparencyModifier = 0 end
+        end
+        notify("POV", "OFF", 1.5, "eye")
+        return
+    end
+    State.POV.active = true
+    State.POV.savedFov = Camera.FieldOfView
+    if State.POV.mode == "Roblox" then
+        Camera.CameraType = Enum.CameraType.Custom
+        Camera.CameraSubject = getHum()
+    else
+        Camera.CameraType = Enum.CameraType.Scriptable
+        RunService:BindToRenderStep("XKIDPOV", Enum.RenderPriority.Camera.Value + 1, function()
+            if not State.POV.active then return end
+            local head = getHead()
+            if head then
+                local offsetCF = CFrame.new(0, 0, -0.5)
+                Camera.CFrame = head.CFrame * offsetCF
+            end
+        end)
+        if getHead() then getHead().LocalTransparencyModifier = 1 end
+        for _, v in ipairs(LP.Character:GetDescendants()) do
+            if v:IsA("BasePart") and v.Name ~= "HumanoidRootPart" then v.LocalTransparencyModifier = 1 end
+        end
+    end
+    notify("POV", "ON (" .. State.POV.mode .. ")", 1.5, "eye")
+end
+
+local function toggleCamLock(v)
+    State.CamLock.active = v
+    if not v then
+        RunService:UnbindFromRenderStep("XKIDCamLock")
+        Camera.CameraType = Enum.CameraType.Custom
+        Camera.FieldOfView = State.CamLock.fov
+        notify("Cam Lock", "OFF", 1.5, "video")
+        return
+    end
+    State.CamLock.fov = Camera.FieldOfView
+    RunService:BindToRenderStep("XKIDCamLock", Enum.RenderPriority.Camera.Value + 1, function()
+        if not State.CamLock.active then return end
+        local targetHrp = getRoot()
+        if targetHrp then
+            Camera.CameraType = Enum.CameraType.Scriptable
+            local lookAtPos = targetHrp.Position + Vector3.new(0, 2, 0)
+            local camPos = targetHrp.Position + Vector3.new(0, 5, 8) -- Kamera di depan/atas, ngadep karakter
+            -- Smooth follow
+            Camera.CFrame = Camera.CFrame:Lerp(CFrame.new(camPos, lookAtPos), 0.2)
+        end
+    end)
+    notify("Cam Lock", "ON", 1.5, "video")
+end
+
+-- ================================ FREECAM ================================
 local FC = { active = false, pos = Vector3.zero, pitchDeg = 0, yawDeg = 0, rollDeg = 0, speed = 3, sens = 0.25, origFov = 70, savedWalkSpeed = 16, savedJumpPower = 50, fovVel = 0 }
 local I_CamVel, I_YawVel, I_PitchVel, I_RollVel, heightVelocity = Vector3.zero, 0, 0, 0, 0
 local fcMoveTouch, fcMoveSt, fcJoy, fcRotTouch, fcRotLast, fcKeysHeld, fcConns = nil, nil, Vector2.zero, nil, nil, {}, {}
-local FC_UI_Btns = { up = false, down = false, rollLeft = false, rollRight = false, zoomIn = false, zoomOut = false }
+local FC_UI_Btns = { up = false, down = false, rollLeft = false, rollRight = false, zoomIn = false, zoomOut = false, reset = false }
 local FC_UI_Hidden = false
 local fcButtons = {}
 local freecamLockBP, freecamLockBG, lockedPos, lockedCF, lockRenderStepConnected = nil, nil, nil, nil, false
@@ -649,27 +694,26 @@ local function makeFCBtn(name, txt, pos, actionKey)
     return b
 end
 
-makeFCBtn("BtnRollL", "L", UDim2.new(1,-100,0.5,-42), "rollLeft")
-makeFCBtn("BtnRollR", "R", UDim2.new(1,-36,0.5,-42), "rollRight")
-makeFCBtn("BtnUp", "↑", UDim2.new(1,-68,0.5,-70), "up")
-makeFCBtn("BtnDown", "↓", UDim2.new(1,-68,0.5,-14), "down")
-makeFCBtn("BtnZIn", "+", UDim2.new(1,-100,0.5,-14), "zoomIn")
-makeFCBtn("BtnZOut", "-", UDim2.new(1,-36,0.5,-14), "zoomOut")
+-- POSISI BARU: DI ATAS HOTBAR (0.82, 0.85)
+local baseY = 0.82
 
--- Tombol Reset Kamera
-local resetBtn = makeFCBtn("BtnReset", "⟲", UDim2.new(1,-68,0.5,-42), "reset")
+makeFCBtn("BtnRollL", "L", UDim2.new(1,-100,baseY,-14), "rollLeft")
+makeFCBtn("BtnRollR", "R", UDim2.new(1,-36,baseY,-14), "rollRight")
+makeFCBtn("BtnUp", "↑", UDim2.new(1,-68,baseY,-42), "up")
+makeFCBtn("BtnDown", "↓", UDim2.new(1,-68,baseY,14), "down")
+makeFCBtn("BtnZIn", "+", UDim2.new(1,-100,baseY,14), "zoomIn")
+makeFCBtn("BtnZOut", "-", UDim2.new(1,-36,baseY,14), "zoomOut")
+
+local resetBtn = makeFCBtn("BtnReset", "⟲", UDim2.new(1,-68,baseY,-14), "reset")
 resetBtn.InputBegan:Connect(function(inp)
     if inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseButton1 then
-        FC.pitchDeg = 0; FC.yawDeg = 0; FC.rollDeg = 0
-        I_YawVel = 0; I_PitchVel = 0; I_RollVel = 0; heightVelocity = 0
-        FC.pos = Camera.CFrame.Position
+        FC.pitchDeg = 0; FC.yawDeg = 0; FC.rollDeg = 0; I_YawVel = 0; I_PitchVel = 0; I_RollVel = 0; heightVelocity = 0; FC.pos = Camera.CFrame.Position
     end
 end)
 
--- Eye toggle
 local eyeBtn = Instance.new("TextButton", FCUI)
 eyeBtn.Size = UDim2.new(0, FC_BTN_SIZE, 0, FC_BTN_SIZE)
-eyeBtn.Position = UDim2.new(1,-132,0.5,-42)
+eyeBtn.Position = UDim2.new(1,-132,baseY,-14)
 eyeBtn.BackgroundColor3 = Color3.fromRGB(15,15,15)
 eyeBtn.BackgroundTransparency = 0.75
 eyeBtn.Text = "👁"
@@ -692,11 +736,10 @@ end
 eyeBtn.MouseButton1Click:Connect(toggleFCEye)
 eyeBtn.InputBegan:Connect(function(inp) if inp.UserInputType == Enum.UserInputType.Touch then toggleFCEye() end end)
 
--- Floating Cinematic Button
 local cinFloatBtn = Instance.new("TextButton", FCUI)
 cinFloatBtn.Name = "XKID_CinFloatBtn"
 cinFloatBtn.Size = UDim2.new(0, 32, 0, 32)
-cinFloatBtn.Position = UDim2.new(0, 10, 0.5, -16)
+cinFloatBtn.Position = UDim2.new(0, 10, baseY, -16)
 cinFloatBtn.BackgroundColor3 = Color3.fromRGB(15,15,15)
 cinFloatBtn.BackgroundTransparency = 0.55
 cinFloatBtn.Text = "🎬"
@@ -714,9 +757,7 @@ cinStroke.Transparency = 0.4
 
 local dragStart, dragStartPos, dragging = nil, nil, false
 cinFloatBtn.InputBegan:Connect(function(inp)
-    if inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseButton1 then
-        dragging = true; dragStart = inp.Position; dragStartPos = cinFloatBtn.Position
-    end
+    if inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseButton1 then dragging = true; dragStart = inp.Position; dragStartPos = cinFloatBtn.Position end
 end)
 TrackC(UserInputService.InputChanged:Connect(function(inp)
     if dragging and (inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseMovement) then
@@ -802,7 +843,6 @@ local function startFreecamLoop()
         if fcKeysHeld[Enum.KeyCode.E] or FC_UI_Btns.up then heightTarget = FC.speed * 60 end
         if fcKeysHeld[Enum.KeyCode.Q] or FC_UI_Btns.down then heightTarget = -FC.speed * 60 end
         heightVelocity = (heightTarget == 0) and heightVelocity * math.max(0, 1 - safeDt * 10) or heightVelocity + (heightTarget - heightVelocity) * math.clamp(safeDt * 3, 0, 1)
-        -- Smooth zoom
         local zoomTarget = 0
         if FC_UI_Btns.zoomIn then zoomTarget = -1.5 end
         if FC_UI_Btns.zoomOut then zoomTarget = 1.5 end
@@ -824,7 +864,6 @@ local function fullCleanupFreecam()
     for _, b in ipairs(fcButtons) do b.Visible = true end
 end
 
--- Forward declarations
 local toggleSelfSpec, stopSpecLoop, stopSpecCapture
 
 local function toggleFreecam(v)
@@ -833,6 +872,8 @@ local function toggleFreecam(v)
         if State.Security.shiftLock then toggleShiftLock(false) end
         if State.SelfSpec.active and toggleSelfSpec then toggleSelfSpec(false) end
         if State.Spec.active then State.Spec.active = false; if stopSpecLoop then stopSpecLoop() end; if stopSpecCapture then stopSpecCapture() end end
+        if State.POV.active then togglePOV(false) end
+        if State.CamLock.active then toggleCamLock(false) end
         if Teleport.clickConn then Teleport.clickConn:Disconnect(); Teleport.clickConn = nil end
         FC.active = true; local cf = Camera.CFrame; FC.pos = cf.Position; FC.pitchDeg = 0; FC.yawDeg = 0; FC.rollDeg = 0
         I_CamVel = Vector3.zero; I_YawVel = 0; I_PitchVel = 0; I_RollVel = 0; heightVelocity = 0; fcJoy = Vector2.zero; FC.fovVel = 0
@@ -850,7 +891,7 @@ local function toggleFreecam(v)
     end
 end
 
--- ================================ CINEMATIC (DANCE PRESETS) ================================
+-- ================================ CINEMATIC DIRECTOR (SMOOTH) ================================
 local SS = State.SelfSpec
 local ssTM, ssPinch, ssPinchD, ssPan, ssConns = nil, {}, nil, Vector2.zero, {}
 local function startSSGesture()
@@ -878,157 +919,67 @@ local function startSelfSpecLoop()
             local radius = (SS.radius or 8) * distMult
             local height = (SS.height or 3) + heightOff
             local speed = SS.speed or 1
-            local mode = SS.mode or "Orbit 360"
+            local mode = SS.mode or "Cinematic Orbit"
             local t = tick()
             local bpm = SS.bpm or 90
             local beat = (t * bpm / 60) % 1
-            local beatPulse = math.sin(beat * math.pi * 2) * 0.5 + 0.5
 
             if #ssPinch == 0 and pan.Magnitude < 0.01 then
-                if mode == "Orbit 360" then
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 45 * speed
-                    SS.orbitPitch = SS.orbitPitch + (15 - SS.orbitPitch) * safeDt * 2
-                elseif mode == "Floating" then
+                -- Smooth Cinematic Presets (No Bounce)
+                if mode == "Cinematic Orbit" then
                     SS.orbitYaw = SS.orbitYaw + safeDt * 15 * speed
-                    SS.orbitPitch = SS.orbitPitch + (20 + math.sin(t * 0.5 * speed) * 10 - SS.orbitPitch) * safeDt * 2
-                    height = height + math.sin(t * 0.4 * speed) * 1.5
-                elseif mode == "Hyperlapse" then
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 120 * speed
-                    SS.orbitPitch = SS.orbitPitch + (10 + math.sin(t * 2 * speed) * 5 - SS.orbitPitch) * safeDt * 2
-                    radius = radius + math.sin(t * 1.5 * speed) * 2
-                elseif mode == "Orbit Vertical" then
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 25 * speed
-                    SS.orbitPitch = SS.orbitPitch + (20 + math.sin(t * 0.8 * speed) * 30 - SS.orbitPitch) * safeDt * 2
-                elseif mode == "Fisheye" then
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 30 * speed
-                    SS.orbitPitch = SS.orbitPitch + (10 - SS.orbitPitch) * safeDt * 2
-                    radius = 3
-                    Camera.FieldOfView = math.clamp(Camera.FieldOfView + safeDt * 5, 70, 120)
-                elseif mode == "Wave Orbit" then
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 20 * speed
-                    SS.orbitPitch = SS.orbitPitch + (20 + math.sin(t * 0.6 * speed) * 15 - SS.orbitPitch) * safeDt * 2
-                    radius = radius + math.sin(t * 0.5 * speed) * 3
-                elseif mode == "Dual Axis" then
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 25 * speed
-                    SS.orbitPitch = SS.orbitPitch + (15 + math.sin(t * 0.7 * speed) * 20 - SS.orbitPitch) * safeDt * 2
-                    SS.roll = math.sin(t * 0.5 * speed) * 10
-                elseif mode == "Action Cam" then
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 80 * speed
-                    SS.orbitPitch = SS.orbitPitch + (10 + math.sin(t * 2.5 * speed) * 15 - SS.orbitPitch) * safeDt * 2
-                    radius = 5 + math.sin(t * 2 * speed) * 2
+                    SS.orbitPitch = SS.orbitPitch + (10 - SS.orbitPitch) * safeDt * 1.5
                 elseif mode == "Cinematic Drift" then
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 15 * speed
-                    SS.orbitPitch = SS.orbitPitch + (20 + math.sin(t * speed * 0.7) * 15 - SS.orbitPitch) * safeDt * 2
-                elseif mode == "FPV Drone" then
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 50 * speed
-                    SS.orbitPitch = SS.orbitPitch + (5 - SS.orbitPitch) * safeDt * 3
-                    radius = SS.radius + (4 - SS.radius) * safeDt * 3
-                elseif mode == "Crash Zoom" then
-                    if SS._crashInit == nil then SS._crashInit = t; SS._crashStartRadius = radius end
-                    local elapsed = t - SS._crashInit
-                    radius = math.max(1.5, SS._crashStartRadius - elapsed * 8 * speed)
-                    SS.orbitPitch = SS.orbitPitch + (0 - SS.orbitPitch) * safeDt * 3
-                    Camera.FieldOfView = math.clamp(70 + elapsed * 15 * speed, 70, 110)
-                    if radius <= 1.5 then SS._crashInit = nil end
-                elseif mode == "Smear Cam" then
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 40 * speed
-                    SS.orbitPitch = SS.orbitPitch + (10 - SS.orbitPitch) * safeDt * 2
-                elseif mode == "Whip Snap" then
-                    local whip = math.sin(t * 0.5) * 0.5 + 0.5
-                    SS.orbitYaw = SS.orbitYaw + safeDt * (40 + whip * 80) * speed
-                    SS.orbitPitch = SS.orbitPitch + (10 + whip * 20 - SS.orbitPitch) * safeDt * 2
-                elseif mode == "Bounce Beat" then
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 30 * speed
-                    SS.orbitPitch = SS.orbitPitch + (5 - SS.orbitPitch) * safeDt * 2
-                    height = height + math.sin(t * 2 * speed) * 2
-                elseif mode == "Vertigo Effect" then
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 20 * speed
-                    SS.orbitPitch = SS.orbitPitch + (5 - SS.orbitPitch) * safeDt * 2
-                    Camera.FieldOfView = 70 + math.sin(t * 0.5) * 20
-                -- Dance Cinematic presets
-                elseif mode == "Dance Orbit" then
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 35 * speed
-                    SS.orbitPitch = SS.orbitPitch + (12 - SS.orbitPitch) * safeDt * 2
-                    height = height + math.sin(t * math.pi * 2 * bpm / 60) * 0.8 * beatPulse
-                    radius = radius + math.sin(t * 0.8 * speed) * 1.2
-                elseif mode == "Beat Bounce" then
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 18 * speed
-                    SS.orbitPitch = SS.orbitPitch + (5 - SS.orbitPitch) * safeDt * 2
-                    local bounce = math.abs(math.sin(t * math.pi * bpm / 60))
-                    height = height + bounce * 2.5
-                    Camera.FieldOfView = math.clamp(70 + bounce * 6, 60, 90)
-                elseif mode == "Talent Close-Up" then
+                    SS.orbitYaw = SS.orbitYaw + safeDt * 10 * speed
+                    SS.orbitPitch = SS.orbitPitch + (15 + math.sin(t * speed * 0.5) * 5 - SS.orbitPitch) * safeDt * 1.5
+                    radius = radius + math.sin(t * speed * 0.3) * 1.5
+                elseif mode == "Slow Dolly In" then
+                    SS.orbitYaw = SS.orbitYaw + safeDt * 5 * speed
+                    SS.orbitPitch = SS.orbitPitch + (8 - SS.orbitPitch) * safeDt * 1.5
+                    radius = math.max(3, radius - safeDt * 1.5 * speed)
+                elseif mode == "Slow Dolly Out" then
+                    SS.orbitYaw = SS.orbitYaw + safeDt * 5 * speed
+                    SS.orbitPitch = SS.orbitPitch + (8 - SS.orbitPitch) * safeDt * 1.5
+                    radius = math.min(20, radius + safeDt * 1.5 * speed)
+                elseif mode == "Low Angle Track" then
+                    SS.orbitYaw = SS.orbitYaw + safeDt * 12 * speed
+                    SS.orbitPitch = SS.orbitPitch + (-10 - SS.orbitPitch) * safeDt * 1.5
+                    height = math.max(-1, height - safeDt * 0.5)
+                elseif mode == "High Angle Track" then
                     SS.orbitYaw = SS.orbitYaw + safeDt * 12 * speed
                     SS.orbitPitch = SS.orbitPitch + (25 - SS.orbitPitch) * safeDt * 1.5
-                    radius = 3.5 + math.sin(t * 0.4 * speed) * 0.5
-                    height = height + 1.5
-                elseif mode == "Smooth Dolly" then
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 8 * speed
-                    SS.orbitPitch = SS.orbitPitch + (10 - SS.orbitPitch) * safeDt * 1.5
-                    local dolly = math.sin(t * 0.5 * speed)
-                    radius = 5 + dolly * 2
-                    Camera.FieldOfView = math.clamp(70 - dolly * 8, 55, 85)
-                elseif mode == "Low Angle Groove" then
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 22 * speed
-                    SS.orbitPitch = SS.orbitPitch + (-8 - SS.orbitPitch) * safeDt * 2
-                    height = math.max(-0.5, height - safeDt * 0.5)
-                    radius = radius + beatPulse * 0.8
-                elseif mode == "Sway Follow" then
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 15 * speed + math.sin(t * 1.5 * speed) * safeDt * 10
-                    SS.orbitPitch = SS.orbitPitch + (10 - SS.orbitPitch) * safeDt * 2
-                    SS.roll = math.sin(t * 0.8 * speed) * 4
+                    height = height + safeDt * 0.5
                 elseif mode == "TikTok Reveal" then
-                    if SS._revealInit == nil then SS._revealInit = t; SS.orbitPitch = 30 end
+                    if SS._revealInit == nil then SS._revealInit = t; SS.orbitPitch = 25 end
                     local elapsed = t - SS._revealInit
-                    local progress = math.clamp(elapsed / 2.5, 0, 1)
-                    radius = 12 - progress * 9
-                    SS.orbitPitch = SS.orbitPitch + (10 - SS.orbitPitch) * safeDt * 3
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 20 * speed
-                    Camera.FieldOfView = 70 + progress * 10
-                    if progress >= 1 then SS._revealInit = nil end
-                elseif mode == "Talent Spin" then
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 90 * speed
+                    local progress = math.clamp(elapsed / 3, 0, 1)
+                    radius = 12 - progress * 8
                     SS.orbitPitch = SS.orbitPitch + (8 - SS.orbitPitch) * safeDt * 2
-                    radius = radius + math.sin(t * 0.6 * speed) * 0.5
-                    height = height + math.sin(t * 0.4 * speed) * 0.3
-                elseif mode == "Beat Zoom" then
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 25 * speed
-                    SS.orbitPitch = SS.orbitPitch + (10 - SS.orbitPitch) * safeDt * 2
-                    local zoomBeat = math.abs(math.sin(t * math.pi * bpm / 60))
-                    radius = 6 - zoomBeat * 1.5
-                    Camera.FieldOfView = math.clamp(70 - zoomBeat * 8, 55, 85)
-                elseif mode == "Crane Shot" then
-                    if SS._craneInit == nil then SS._craneInit = t; SS.orbitPitch = -15 end
-                    local elapsed = t - SS._craneInit
-                    local progress = math.clamp(elapsed / 5, 0, 1)
-                    height = height + progress * 6
-                    SS.orbitPitch = SS.orbitPitch + (5 - SS.orbitPitch) * safeDt * 1.5
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 15 * speed
-                    radius = 8 - progress * 2
-                    if progress >= 1 then SS._craneInit = nil end
-                elseif mode == "Dance Line" then
-                    SS.orbitYaw = SS.orbitYaw + safeDt * 5 * speed
-                    SS.orbitPitch = SS.orbitPitch + (5 - SS.orbitPitch) * safeDt * 2
-                    height = height + math.sin(t * 1.2 * speed) * 0.5
-                    radius = 7
-                    Camera.FieldOfView = 65
-                elseif mode == "Hero Shot" then
                     SS.orbitYaw = SS.orbitYaw + safeDt * 10 * speed
-                    SS.orbitPitch = SS.orbitPitch + (-20 - SS.orbitPitch) * safeDt * 1.5
-                    height = math.max(-1, height - safeDt * 0.3)
-                    radius = 5 + math.sin(t * 0.3 * speed) * 0.8
-                    Camera.FieldOfView = 75
+                    Camera.FieldOfView = 70 + progress * 5
+                    if progress >= 1 then SS._revealInit = nil end
+                elseif mode == "Smooth 360" then
+                    SS.orbitYaw = SS.orbitYaw + safeDt * 45 * speed
+                    SS.orbitPitch = SS.orbitPitch + (12 - SS.orbitPitch) * safeDt * 1.5
+                elseif mode == "Close-Up Face" then
+                    SS.orbitYaw = SS.orbitYaw + safeDt * 5 * speed
+                    SS.orbitPitch = SS.orbitPitch + (10 - SS.orbitPitch) * safeDt * 2
+                    radius = 2.5
+                    height = height + 1.5
+                    Camera.FieldOfView = 50
+                elseif mode == "Full Body" then
+                    SS.orbitYaw = SS.orbitYaw + safeDt * 8 * speed
+                    SS.orbitPitch = SS.orbitPitch + (5 - SS.orbitPitch) * safeDt * 1.5
+                    radius = 10
+                    height = height + 0.5
                 end
             else
-                SS._crashInit = nil
-                SS._revealInit = nil
-                SS._craneInit = nil
+                SS._crashInit = nil; SS._revealInit = nil; SS._craneInit = nil
             end
             SS.orbitYaw = SS.orbitYaw + pan.X * sens
             SS.orbitPitch = math.clamp(SS.orbitPitch + pan.Y * sens, -85, 85)
             local targetFinal = targetHrp.Position + Vector3.new(0, height, 0)
             Camera.CFrame = CFrame.new((CFrame.new(targetFinal) * CFrame.Angles(0, math.rad(-SS.orbitYaw), 0) * CFrame.Angles(math.rad(-SS.orbitPitch), 0, 0) * CFrame.new(0, 0, radius)).Position, targetFinal)
-            if SS.roll and (mode == "Dual Axis" or mode == "Tilt Drift" or mode == "Sway Follow") then Camera.CFrame = Camera.CFrame * CFrame.Angles(0, 0, math.rad(SS.roll)) end
         end)
     end)
 end
@@ -1045,6 +996,8 @@ toggleSelfSpec = function(v)
         if FC.active then toggleFreecam(false) end
         if State.Fly.active then toggleFly(false) end
         if State.Spec.active then State.Spec.active = false; if stopSpecLoop then stopSpecLoop() end; if stopSpecCapture then stopSpecCapture() end end
+        if State.POV.active then togglePOV(false) end
+        if State.CamLock.active then toggleCamLock(false) end
         if Teleport.clickConn then Teleport.clickConn:Disconnect(); Teleport.clickConn = nil end
         SS.active = true; SS.origFov = Camera.FieldOfView; SS.orbitYaw = 0; SS.orbitPitch = 20
         SS.radius = SS.radius or 8; SS.height = SS.height or 3; SS.roll = 0; SS._crashInit = nil; SS._revealInit = nil; SS._craneInit = nil
@@ -1306,7 +1259,7 @@ end
 
 -- ================================ UI WINDOW ================================
 local Window = WindUI:CreateWindow({
-    Title = "XKID_HUB v2", Icon = "bluetooth", Author = "@WTF.XKID", Folder = "XKIDHub",
+    Title = "XKID_HUB v3", Icon = "bluetooth", Author = "@WTF.XKID", Folder = "XKIDHub",
     Size = UDim2.fromOffset(360, 320), Transparent = true, Theme = "Crimson", SideBarWidth = 160,
     User = { Enabled = true, Anonymous = false }, Topbar = { Height = 40, ButtonsType = "Default" },
 })
@@ -1315,7 +1268,7 @@ pcall(function() WindUI:SetNotificationLower(true) end)
 pcall(function() Window.User:SetDisplayName(LP.DisplayName); Window.User:SetUsername("@" .. LP.Name) end)
 Window:EditOpenButton({ Title = "WTF.XKID", Icon = "github", CornerRadius = UDim.new(1,0), StrokeThickness = 2, StrokeColor = Color3.fromRGB(255,70,120), Enabled = true, Draggable = true, Scale = 0.72 })
 local FpsTag = Window:Tag({ Title = "FPS: -- | Ping: --", Color = Color3.fromRGB(255,215,0), Icon = "activity" })
-local VerTag = Window:Tag({ Title = "v2", Color = Color3.fromRGB(255,215,0), Icon = "tag" })
+local VerTag = Window:Tag({ Title = "v3", Color = Color3.fromRGB(255,215,0), Icon = "tag" })
 TrackT(task.spawn(function()
     while getgenv()._XKID_RUNNING do
         task.wait(1)
@@ -1420,13 +1373,18 @@ local TabCamVis = Window:Tab({ Title = "Camera & Visual", Icon = "aperture" })
 local secSelfSpec = TabCamVis:Section({ Title = "Cinematic Director", Icon = "clapperboard", Box = true })
 secSelfSpec:Toggle({ Title = "Enable Cinematic Director", Default = false, Callback = function(v) toggleSelfSpec(v) end })
 secSelfSpec:Dropdown({ Title = "Preset Mode", Values = {
-    "Orbit 360", "Floating", "Hyperlapse", "Orbit Vertical", "Fisheye", "Wave Orbit", "Dual Axis", "Action Cam", "Cinematic Drift", "FPV Drone", "Crash Zoom", "Smear Cam", "Whip Snap", "Bounce Beat", "Vertigo Effect",
-    "Dance Orbit", "Beat Bounce", "Talent Close-Up", "Smooth Dolly", "Low Angle Groove", "Sway Follow", "TikTok Reveal", "Talent Spin", "Beat Zoom", "Crane Shot", "Dance Line", "Hero Shot"
-}, Default = "Orbit 360", Callback = function(v) SS.mode = v; SS._crashInit = nil; SS._revealInit = nil; SS._craneInit = nil; notify("Cinematic", "Preset: " .. v, 1.5, "clapperboard") end })
+    "Cinematic Orbit", "Cinematic Drift", "Slow Dolly In", "Slow Dolly Out", "Low Angle Track", "High Angle Track", "TikTok Reveal", "Smooth 360", "Close-Up Face", "Full Body"
+}, Default = "Cinematic Orbit", Callback = function(v) SS.mode = v; SS._crashInit = nil; SS._revealInit = nil; SS._craneInit = nil; notify("Cinematic", "Preset: " .. v, 1.5, "clapperboard") end })
 secSelfSpec:Slider({ Title = "Speed", Step = 0.1, Value = { Min = 0.1, Max = 5, Default = 1 }, Callback = function(v) SS.speed = v end })
 secSelfSpec:Slider({ Title = "Distance Mult", Step = 0.1, Value = { Min = 0.5, Max = 3, Default = 1 }, Callback = function(v) SS.distanceMult = v end })
 secSelfSpec:Slider({ Title = "Height Offset", Step = 0.5, Value = { Min = -5, Max = 10, Default = 0 }, Callback = function(v) SS.heightOffset = v end })
 secSelfSpec:Slider({ Title = "BPM (Beat Sync)", Step = 5, Value = { Min = 60, Max = 180, Default = 90 }, Callback = function(v) SS.bpm = v end })
+
+-- FITUR POV & CAM LOCK
+local secPOV = TabCamVis:Section({ Title = "POV & Camera Lock", Icon = "video", Box = true })
+secPOV:Toggle({ Title = "Enable POV", Desc = "Kamera dari mata karakter", Default = false, Callback = function(v) togglePOV(v, "Custom") end })
+secPOV:Dropdown({ Title = "POV Mode", Values = {"Custom", "Roblox"}, Default = "Custom", Callback = function(v) State.POV.mode = v; if State.POV.active then togglePOV(false); task.wait(0.1); togglePOV(true, v) end end })
+secPOV:Toggle({ Title = "Lock Camera to Character", Desc = "Kamera selalu ngadep karakter (tracking)", Default = false, Callback = function(v) toggleCamLock(v) end })
 
 local secFC = TabCamVis:Section({ Title = "Drone Engine", Icon = "video", Box = true })
 secFC:Toggle({ Title = "Enable Freecam", Desc = "Karakter LOCK posisi", Default = false, Callback = toggleFreecam })
@@ -1513,7 +1471,6 @@ TrackT(task.spawn(function()
         local key = senderName .. ":" .. tostring(message)
         if lastMsgCache[key] and (tick() - lastMsgCache[key]) < 0.5 then return end
         lastMsgCache[key] = tick()
-        -- Cleanup entry basi (dedup cuma butuh 0.5 detik)
         if #lastMsgCache > 100 then
             for k, v in pairs(lastMsgCache) do
                 if tick() - v > 60 then lastMsgCache[k] = nil end
@@ -1614,18 +1571,18 @@ secFile:Button({ Title = "Refresh Files", Callback = function() pcall(function()
 
 -- ================================ INIT ================================
 getgenv()._XKID_UI_LOADING = false
-notify("System", "XKID_HUB v2 AKTIF!!", 3, "rocket")
+notify("System", "XKID_HUB v3 AKTIF!!", 3, "rocket")
 
 end)  -- CLOSE ERROR WRAPPER
 
 if not ERROR_NOTIFY_OK and ERROR_MSG then
     pcall(function()
         game:GetService("StarterGui"):SetCore("SendNotification", {
-            Title = "❌ XKID v2 ERROR",
+            Title = "❌ XKID v3 ERROR",
             Text = tostring(ERROR_MSG):sub(1, 300),
             Duration = 15,
             Icon = "rbxassetid://12187365364"
         })
     end)
-    warn("[XKID v2] Script error: " .. tostring(ERROR_MSG))
+    warn("[XKID v3] Script error: " .. tostring(ERROR_MSG))
 end
